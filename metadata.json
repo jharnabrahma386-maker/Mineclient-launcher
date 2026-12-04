@@ -1,0 +1,6 @@
+{
+  "name": "BlockCraft Client",
+  "description": "Minecraft Bedrock companion launcher, 3D skin previewer, pixel-by-pixel skin editor, skin library, and direct .mcpack exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

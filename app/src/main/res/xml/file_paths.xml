@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="exported_packs" path="exports/" />
+    <files-path name="saved_skins" path="skins/" />
+    <cache-path name="share_cache" path="share_cache/" />
+</paths>
