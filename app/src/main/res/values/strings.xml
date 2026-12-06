@@ -38,4 +38,10 @@
     <string name="cd_skin_preview">3D or 2D character skin preview</string>
     <string name="cd_color_picker">Open custom color picker</string>
     <string name="cd_wardrobe">Open clothes, hair, and accessories</string>
+    <string name="exit_dialog_title">Exit BlockCraft Client?</string>
+    <string name="exit_dialog_message">Are you sure you want to close the app?</string>
+    <string name="exit_dialog_message_overlay_active">Are you sure you want to close the launcher? Your floating HUD overlay will stay active.</string>
+    <string name="exit_dialog_yes">Yes</string>
+    <string name="exit_dialog_no">No</string>
+    <string name="cd_exit_app">Exit application</string>
 </resources>

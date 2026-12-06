@@ -7,6 +7,8 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AddonValidationReport
+import com.example.data.BedrockAddonManager
 import com.example.data.InstalledMinecraftInfo
 import com.example.data.LaunchResult
 import com.example.data.McPackExportResult
@@ -16,13 +18,19 @@ import com.example.data.SkinRepository
 import com.example.data.StorageStats
 import com.example.data.SystemTelemetryManager
 import com.example.data.UserSettings
+import com.example.domain.model.AddonInstallState
+import com.example.domain.model.AddonStatusInfo
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.BlockPos
+import com.example.domain.model.BlockSelectionState
 import com.example.domain.model.BodyPart
+import com.example.domain.model.BuildingPresetType
 import com.example.domain.model.ControlLayoutPreset
 import com.example.domain.model.CubeFace
 import com.example.domain.model.EditorTool
 import com.example.domain.model.ExportedPackFile
 import com.example.domain.model.LibrarySkinItem
+import com.example.domain.model.SavedBuildingArea
 import com.example.domain.model.MinecraftVersionInfo
 import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.PerformanceProfile
@@ -51,6 +59,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -83,6 +92,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settingsRepo = SettingsRepository(application)
     private val mcManager = MinecraftIntegrationManager(application)
     private val telemetryManager = SystemTelemetryManager(application)
+    private val addonManager = BedrockAddonManager(application)
 
     val settings: StateFlow<UserSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
@@ -122,6 +132,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _telemetry = MutableStateFlow(SystemTelemetrySnapshot())
     val telemetry: StateFlow<SystemTelemetrySnapshot> = _telemetry.asStateFlow()
 
+    private val _selectionState = MutableStateFlow(BlockSelectionState())
+    val selectionState: StateFlow<BlockSelectionState> = _selectionState.asStateFlow()
+
+    private val _addonValidation = MutableStateFlow<AddonValidationReport?>(null)
+    val addonValidation: StateFlow<AddonValidationReport?> = _addonValidation.asStateFlow()
+
+    private val _isAddonExporting = MutableStateFlow(false)
+    val isAddonExporting: StateFlow<Boolean> = _isAddonExporting.asStateFlow()
+
     @Volatile
     private var deviceMaxHz: Int = 60
 
@@ -130,6 +149,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var pendingSafPixels: IntArray? = null
     var pendingSafFile: File? = null
+    var pendingAddonFile: File? = null
 
     private val _snackbarMessages = MutableSharedFlow<String>()
     val snackbarMessages = _snackbarMessages.asSharedFlow()
@@ -173,10 +193,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settings.collect { s ->
                 OverlayStateBus.updateConfig(s.overlayConfig)
+                _selectionState.update { cur ->
+                    if (cur.savedAreas != s.savedBuildingAreas) cur.copy(savedAreas = s.savedBuildingAreas) else cur
+                }
             }
         }
         viewModelScope.launch {
-            OverlayStateBus.config.collect { busConfig ->
+            OverlayStateBus.config.drop(1).collect { busConfig ->
                 if (busConfig != settings.value.overlayConfig) {
                     settingsRepo.saveOverlayConfig(busConfig)
                 }
@@ -194,24 +217,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     telemetryManager.captureSnapshot(
                         measuredFps = inAppMeasuredFps,
                         displayMaxHz = deviceMaxHz,
-                        thermalGuardEnabled = cfg.thermalGuardEnabled
+                        thermalGuardEnabled = cfg.ecoFriendlyMode
                     )
                 }
                 _telemetry.value = snap
 
-                // Automatic memory trim under low-RAM or thermal throttling
+                // In Eco-Friendly Mode, periodically trim thumbnail caches under low RAM
                 val now = System.currentTimeMillis()
-                if (cfg.memoryAutoTrimEnabled && (snap.isLowMemory || snap.thermalThrottleEngaged) && now - lastAutoTrimMs > 15_000L) {
+                if (cfg.ecoFriendlyMode && snap.isLowMemory && now - lastAutoTrimMs > 20_000L) {
                     lastAutoTrimMs = now
                     trimThumbnailCaches()
                 }
-                delay(1500L)
+                delay(if (cfg.ecoFriendlyMode) 2800L else 1600L)
             }
         }
     }
 
     private fun loadInitialLibraryPreviews() {
         viewModelScope.launch(Dispatchers.IO) {
+            delay(450L)
             val app = getApplication<Application>()
             val opts = BitmapFactory.Options().apply { inScaled = false }
             val initialMap = SkinPresets.libraryCatalog.associate { item ->
@@ -326,9 +350,278 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateOverlayConfig { cfg ->
             cfg.copy(
                 controlElements = cfg.controlElements.map { el ->
-                    if (el.id == elementId) el.copy(sizeDp = sizeDp.coerceIn(34f, 112f)) else el
+                    if (el.id == elementId) el.copy(sizeDp = sizeDp.coerceIn(30f, 96f)) else el
                 }
             )
+        }
+    }
+
+    fun updateControlOpacity(elementId: String, opacity: Float) {
+        updateOverlayConfig { cfg ->
+            cfg.copy(
+                controlElements = cfg.controlElements.map { el ->
+                    if (el.id == elementId) el.copy(opacity = opacity.coerceIn(0.25f, 1.0f)) else el
+                }
+            )
+        }
+    }
+
+    fun toggleControlVisibility(elementId: String) {
+        updateOverlayConfig { cfg ->
+            cfg.copy(
+                controlElements = cfg.controlElements.map { el ->
+                    if (el.id == elementId) el.copy(visible = !el.visible) else el
+                }
+            )
+        }
+    }
+
+    fun resetCurrentControlLayout() {
+        val preset = settings.value.overlayConfig.controlPreset
+        applyControlPreset(preset)
+    }
+
+    // ---- 3D Block Selection & Building Area Manager ----
+
+    private fun mutateSelection(transform: (BlockSelectionState) -> BlockSelectionState) {
+        _selectionState.update { cur ->
+            val next = transform(cur)
+            OverlayStateBus.updateSelection(next)
+            next
+        }
+    }
+
+    fun setPlayerPosition(x: Int, y: Int, z: Int) {
+        mutateSelection {
+            it.copy(playerPos = BlockPos(x, y.coerceIn(BlockPos.WORLD_MIN_Y, BlockPos.WORLD_MAX_Y), z))
+        }
+    }
+
+    fun stepPlayerPosition(dx: Int, dy: Int, dz: Int) {
+        val p = _selectionState.value.playerPos
+        setPlayerPosition(p.x + dx, p.y + dy, p.z + dz)
+    }
+
+    fun selectPosition1(pos: BlockPos? = null) {
+        mutateSelection { it.selectPosition1(pos ?: it.playerPos) }
+        emitMessage("Position 1 set to ${_selectionState.value.pos1?.formatted()}")
+    }
+
+    fun selectPosition2(pos: BlockPos? = null) {
+        mutateSelection { it.selectPosition2(pos ?: it.playerPos) }
+        emitMessage("Position 2 set to ${_selectionState.value.pos2?.formatted()}")
+    }
+
+    fun select3DArea() {
+        mutateSelection { it.select3DArea() }
+        val m = _selectionState.value.measurement
+        emitMessage("Selected 3D area: ${m?.widthX}×${m?.lengthZ}×${m?.heightY} (${m?.totalSelectedBlocks} blocks)")
+    }
+
+    fun markSelectedArea() {
+        mutateSelection { it.markArea() }
+        emitMessage("3D area marked.")
+    }
+
+    fun clearSelection() {
+        mutateSelection { it.clearSelection() }
+        emitMessage("Selection cleared.")
+    }
+
+    fun resetSelection() {
+        mutateSelection { it.resetSelection() }
+        emitMessage("Selection reset to active 16×16 chunk.")
+    }
+
+    fun undoSelection() {
+        if (_selectionState.value.undoStack.isEmpty()) {
+            emitMessage("Nothing to undo.")
+            return
+        }
+        mutateSelection { it.undo() }
+    }
+
+    fun redoSelection() {
+        if (_selectionState.value.redoStack.isEmpty()) {
+            emitMessage("Nothing to redo.")
+            return
+        }
+        mutateSelection { it.redo() }
+    }
+
+    fun setSelectionVisibility(visible: Boolean) {
+        mutateSelection { it.copy(isVisible = visible) }
+        emitMessage(if (visible) "Selection visible." else "Selection hidden.")
+    }
+
+    fun updateSelectionColor(colorHex: Int) {
+        mutateSelection { it.copy(selectionColorHex = colorHex) }
+    }
+
+    fun updateSelectionTransparency(transparency: Float) {
+        mutateSelection { it.copy(selectionTransparency = transparency.coerceIn(0.1f, 0.85f)) }
+    }
+
+    fun applyBuildingPreset(
+        preset: BuildingPresetType,
+        widthX: Int = preset.defaultWidthX,
+        lengthZ: Int = preset.defaultLengthZ,
+        heightY: Int = preset.defaultHeightY
+    ) {
+        mutateSelection { it.applyPreset(preset, widthX, lengthZ, heightY) }
+        emitMessage("Applied ${preset.label} (${widthX}×${lengthZ}×${heightY})")
+    }
+
+    fun saveCurrentSelectedArea(name: String, presetType: BuildingPresetType = BuildingPresetType.CUSTOM) {
+        val st = _selectionState.value
+        val p1 = st.pos1
+        val p2 = st.pos2
+        if (p1 == null || p2 == null) {
+            emitMessage("Set Position 1 and Position 2 before saving.")
+            return
+        }
+        val cleanName = name.trim().ifEmpty { "${presetType.label} #${st.savedAreas.size + 1}" }
+        val newArea = SavedBuildingArea(
+            id = "area_${System.currentTimeMillis()}",
+            name = cleanName,
+            presetType = presetType,
+            pos1 = p1,
+            pos2 = p2,
+            colorHex = st.selectionColorHex,
+            transparency = st.selectionTransparency
+        )
+        val updated = listOf(newArea) + st.savedAreas.filterNot { it.name.equals(cleanName, ignoreCase = true) }
+        mutateSelection { it.copy(savedAreas = updated) }
+        viewModelScope.launch { settingsRepo.saveBuildingAreas(updated) }
+        emitMessage("Saved building area: $cleanName")
+    }
+
+    fun loadSavedArea(area: SavedBuildingArea) {
+        mutateSelection {
+            it.copy(
+                pos1 = area.pos1,
+                pos2 = area.pos2,
+                isAreaSelected = true,
+                isMarked = true,
+                isVisible = true,
+                selectionColorHex = area.colorHex,
+                selectionTransparency = area.transparency
+            )
+        }
+        emitMessage("Loaded area: ${area.name}")
+    }
+
+    fun deleteSavedArea(areaId: String) {
+        val updated = _selectionState.value.savedAreas.filterNot { it.id == areaId }
+        mutateSelection { it.copy(savedAreas = updated) }
+        viewModelScope.launch { settingsRepo.saveBuildingAreas(updated) }
+        emitMessage("Deleted saved area.")
+    }
+
+    // ---- Minecraft Bedrock 1.26.66 Add-on (.mcaddon) ----
+
+    fun installOrImportBedrockAddon() {
+        if (_isAddonExporting.value) return
+        viewModelScope.launch {
+            _isAddonExporting.value = true
+            val cfg = settings.value.overlayConfig
+            val sel = _selectionState.value
+            val result = addonManager.exportAndRequestImport(
+                overlayConfig = cfg,
+                selectionColorHex = sel.selectionColorHex,
+                selectionTransparency = sel.selectionTransparency,
+                savedAreas = sel.savedAreas,
+                mcManager = mcManager
+            )
+            _isAddonExporting.value = false
+            result.onSuccess { res ->
+                pendingAddonFile = res.file
+                _addonValidation.value = res.validation
+                settingsRepo.saveAddonStatus(
+                    AddonStatusInfo(
+                        installState = AddonInstallState.EXPORTED_AWAITING_CONFIRMATION,
+                        lastExportedFilePath = res.file.absolutePath,
+                        lastExportedAtMs = System.currentTimeMillis(),
+                        targetMinecraftVersion = BedrockAddonManager.TARGET_ENGINE_VERSION
+                    )
+                )
+                refreshAll()
+                emitMessage(res.statusMessage)
+            }.onFailure { err ->
+                emitMessage("Add-on export failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun prepareManualMcAddonExport(onReady: (String) -> Unit) {
+        viewModelScope.launch {
+            _isAddonExporting.value = true
+            val cfg = settings.value.overlayConfig
+            val sel = _selectionState.value
+            val res = addonManager.buildMcAddonFile(
+                overlayConfig = cfg,
+                selectionColorHex = sel.selectionColorHex,
+                selectionTransparency = sel.selectionTransparency,
+                savedAreas = sel.savedAreas
+            )
+            _isAddonExporting.value = false
+            res.onSuccess { file ->
+                pendingAddonFile = file
+                _addonValidation.value = addonManager.validateAddonArchive(file)
+                onReady(file.name)
+            }.onFailure { err ->
+                emitMessage("Could not build .mcaddon: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun savePendingAddonToUri(uri: Uri) {
+        val file = pendingAddonFile ?: addonManager.getLastExportedFile()
+        viewModelScope.launch {
+            val res = addonManager.copyAddonToUri(file, uri)
+            res.onSuccess {
+                settingsRepo.saveAddonStatus(
+                    AddonStatusInfo(
+                        installState = AddonInstallState.EXPORTED_AWAITING_CONFIRMATION,
+                        lastExportedFilePath = file.absolutePath,
+                        lastExportedAtMs = System.currentTimeMillis(),
+                        targetMinecraftVersion = BedrockAddonManager.TARGET_ENGINE_VERSION
+                    )
+                )
+                emitMessage("Saved ${file.name}. Tap it in your Files app and choose Minecraft.")
+            }.onFailure { err ->
+                emitMessage("Manual save failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
+    fun checkBedrockAddonStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = addonManager.getLastExportedFile()
+            if (file.exists()) {
+                val report = addonManager.validateAddonArchive(file)
+                _addonValidation.value = report
+                val st = settings.value.addonStatus.installState
+                emitMessage("${st.label} • ${report.summary}")
+            } else {
+                _addonValidation.value = null
+                emitMessage("Not exported yet. Tap 'Install / Import Add-on' to generate the 1.26.66 .mcaddon.")
+            }
+        }
+    }
+
+    fun confirmAddonInstalledInMinecraft(confirmed: Boolean) {
+        viewModelScope.launch {
+            val cur = settings.value.addonStatus
+            val nextState = if (confirmed) {
+                AddonInstallState.CONFIRMED_BY_USER
+            } else if (addonManager.getLastExportedFile().exists()) {
+                AddonInstallState.EXPORTED_AWAITING_CONFIRMATION
+            } else {
+                AddonInstallState.NOT_EXPORTED
+            }
+            settingsRepo.saveAddonStatus(cur.copy(installState = nextState))
+            emitMessage("Add-on status updated: ${nextState.label}")
         }
     }
 
@@ -340,6 +633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         OverlayStateBus.updateConfig(settings.value.overlayConfig)
+        OverlayStateBus.updateSelection(_selectionState.value)
         val started = OverlayHudService.start(app)
         if (started) {
             emitMessage("Floating HUD overlay active! Tap the 'BC' pill over Minecraft.")
@@ -357,13 +651,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun optimizeMemoryNow() {
         viewModelScope.launch(Dispatchers.Default) {
             val evicted = trimThumbnailCaches()
-            val snap = telemetryManager.captureSnapshot(
-                measuredFps = inAppMeasuredFps,
-                displayMaxHz = deviceMaxHz,
-                thermalGuardEnabled = settings.value.overlayConfig.thermalGuardEnabled
-            )
-            _telemetry.value = snap
-            emitMessage("Cleared $evicted cached thumbnails • ${snap.availableRamMb} MB RAM free")
+            emitMessage("Eco cache trim cleared $evicted cached skin thumbnails.")
         }
     }
 
@@ -445,14 +733,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return clean.isNotEmpty() && Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(clean)
     }
 
-    fun saveGamerProfile(email: String, gamertag: String, launchAfterSave: Boolean = false) {
+    fun saveGamerProfile(
+        email: String,
+        gamertag: String,
+        xboxLinkedGamertag: String = "",
+        linkWithXbox: Boolean = false,
+        launchAfterSave: Boolean = false
+    ) {
         if (!isValidEmail(email)) {
             emitMessage("Please enter a valid Google / Microsoft email address.")
             return
         }
         viewModelScope.launch {
-            settingsRepo.saveGamerProfile(email, gamertag)
-            emitMessage("Profile saved: ${email.trim()}")
+            settingsRepo.saveGamerProfile(
+                email = email,
+                gamertag = gamertag,
+                xboxLinkedGamertag = xboxLinkedGamertag,
+                linkWithXbox = linkWithXbox
+            )
+            val displayTag = gamertag.trim().ifEmpty { email.trim().substringBefore("@") }
+            val linkedSuffix = if (linkWithXbox) " (Xbox Gamertag linked)" else ""
+            emitMessage("Profile saved: $displayTag$linkedSuffix")
             if (launchAfterSave) {
                 launchMinecraft()
             }
@@ -470,6 +771,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (val res = mcManager.openXboxAccountManager()) {
             is LaunchResult.Launched -> emitMessage("Opening Xbox App...")
             LaunchResult.OpenedPlayStore -> emitMessage("Opening Xbox / Microsoft Account in browser...")
+            is LaunchResult.Error -> emitMessage(res.message)
+        }
+    }
+
+    fun openXboxChangeGamertagPortal(customTag: String) {
+        when (val res = mcManager.openXboxChangeGamertagPortal()) {
+            is LaunchResult.Launched -> emitMessage("Opening Xbox App to update gamertag '$customTag'...")
+            LaunchResult.OpenedPlayStore -> emitMessage("Copied '$customTag' — paste it on Microsoft/Xbox to sync in official Minecraft PE.")
             is LaunchResult.Error -> emitMessage(res.message)
         }
     }

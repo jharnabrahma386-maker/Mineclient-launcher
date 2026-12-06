@@ -42,7 +42,15 @@ data class SkinPaletteSpec(
 object SkinPresets {
 
     val supportedMinecraftVersions: List<MinecraftVersionInfo> = listOf(
-        // Latest December 2026 Official Releases
+        // Target Installed Official Release (v1.26.66) + Dec 2026 Releases
+        MinecraftVersionInfo(
+            "ver_1_26_66",
+            "1.26.66",
+            "Installed Official • Add-on Ready",
+            MinecraftVersionTrack.OFFICIAL,
+            "Dec 2026",
+            "Primary target version for BlockCraft Builder Tools .mcaddon & .mcpack skins"
+        ),
         MinecraftVersionInfo(
             "ver_1_26_70",
             "1.26.70",

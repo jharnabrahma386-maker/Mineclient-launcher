@@ -26,17 +26,15 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
-import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -106,9 +104,10 @@ fun HomeScreen(
     onLaunchMinecraft: () -> Unit,
     onOpenVersionPicker: () -> Unit,
     onOpenOverlayEngine: () -> Unit,
+    onOpenAddonHub: () -> Unit,
+    addonStatusLabel: String,
     onToggleOverlayQuick: () -> Unit,
     onUpdateOverlayConfig: ((OverlayHudConfig) -> OverlayHudConfig) -> Unit,
-    onOptimizeMemory: () -> Unit,
     onImportActiveSkin: () -> Unit,
     onRandomizeQuickSkin: () -> Unit,
     onOpenCharacterStudio: () -> Unit
@@ -223,7 +222,7 @@ fun HomeScreen(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(
                         1.dp,
-                        if (telemetry.thermalThrottleEngaged) GoldAccent else CyanAccent.copy(alpha = 0.55f)
+                        if (overlayConfig.ecoFriendlyMode) EmeraldPrimary else CyanAccent.copy(alpha = 0.55f)
                     ),
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -242,18 +241,18 @@ fun HomeScreen(
                         )
                         Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = "RAM ${(telemetry.ramUsageFraction * 100).roundToInt()}%",
+                            text = "T:${overlayConfig.targetFps} (${telemetry.displayMaxHz}Hz)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = CyanAccent
                         )
-                        if (telemetry.batteryTempC > 0f) {
+                        if (overlayConfig.ecoFriendlyMode) {
                             Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = String.format("%.1f°C", telemetry.batteryTempC),
+                                text = "ECO",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (telemetry.thermalThrottleEngaged) GoldAccent else MaterialTheme.colorScheme.onSurface
+                                fontWeight = FontWeight.ExtraBold,
+                                color = EmeraldGlow
                             )
                         }
                     }
@@ -497,36 +496,40 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilterChip(
-                                selected = overlayConfig.showFpsMonitor,
-                                onClick = { onUpdateOverlayConfig { it.copy(showFpsMonitor = !it.showFpsMonitor) } },
-                                leadingIcon = { Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                label = { Text("FPS/RAM", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
                                 selected = overlayConfig.showChunkBorders,
                                 onClick = { onUpdateOverlayConfig { it.copy(showChunkBorders = !it.showChunkBorders) } },
                                 leadingIcon = { Icon(Icons.Filled.GridOn, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                label = { Text("Chunks", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                label = { Text("16×16 Chunks", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f).testTag("home_chunk_border_chip")
                             )
                             FilterChip(
-                                selected = overlayConfig.dynamicZoomEnabled,
-                                onClick = { onUpdateOverlayConfig { it.copy(dynamicZoomEnabled = !it.dynamicZoomEnabled) } },
-                                leadingIcon = { Icon(Icons.Filled.ZoomIn, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                label = { Text("Zoom ${overlayConfig.zoomMultiplier}×", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                                selected = overlayConfig.customControlsEnabled,
+                                onClick = { onUpdateOverlayConfig { it.copy(customControlsEnabled = !it.customControlsEnabled) } },
+                                leadingIcon = { Icon(Icons.Filled.Gamepad, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                label = { Text("Controls", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f).testTag("home_custom_controls_chip")
+                            )
+                            FilterChip(
+                                selected = overlayConfig.replaceDefaultButtons,
+                                onClick = {
+                                    onUpdateOverlayConfig {
+                                        val next = !it.replaceDefaultButtons
+                                        it.copy(replaceDefaultButtons = next, customControlsEnabled = if (next) true else it.customControlsEnabled)
+                                    }
+                                },
+                                label = { Text("Replace HUD", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f).testTag("home_replace_buttons_chip")
                             )
                         }
                     }
                 }
 
-                // Thermal & Resource Management Telemetry Card
+                // Eco-Friendly Mode, Target FPS & Bedrock 1.26.66 Add-on Card (Replaces old Thermal/RAM card)
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (telemetry.thermalThrottleEngaged) GoldAccent else MaterialTheme.colorScheme.outline
+                        if (overlayConfig.ecoFriendlyMode) EmeraldPrimary else MaterialTheme.colorScheme.outline
                     ),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
@@ -541,65 +544,56 @@ fun HomeScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    Icons.Filled.Security,
+                                    Icons.Filled.Eco,
                                     contentDescription = null,
-                                    tint = if (telemetry.thermalThrottleEngaged) GoldAccent else EmeraldPrimary,
+                                    tint = if (overlayConfig.ecoFriendlyMode) EmeraldGlow else CyanAccent,
                                     modifier = Modifier.size(17.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (telemetry.thermalThrottleEngaged) "Thermal Cool-Down Active" else "Thermal & Memory Guard",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (telemetry.thermalThrottleEngaged) GoldAccent else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Row {
-                                TextButton(
-                                    onClick = onOptimizeMemory,
-                                    modifier = Modifier.testTag("home_optimize_ram_button")
-                                ) {
-                                    Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Boost RAM", style = MaterialTheme.typography.labelSmall)
+                                Column {
+                                    Text(
+                                        text = if (overlayConfig.ecoFriendlyMode) "Eco-Friendly Mode ON • ${overlayConfig.targetFps} FPS" else "Target ${overlayConfig.targetFps} FPS • Bedrock 1.26.66",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Add-on: $addonStatusLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                FilterChip(
+                                    selected = overlayConfig.ecoFriendlyMode,
+                                    onClick = { onUpdateOverlayConfig { it.copy(ecoFriendlyMode = !it.ecoFriendlyMode) } },
+                                    label = { Text("Eco", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("home_eco_mode_chip")
+                                )
                                 TextButton(
                                     onClick = { showFpsGuideDialog = true },
                                     modifier = Modifier.testTag("fps_guide_button")
                                 ) {
                                     Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("FPS Tips", style = MaterialTheme.typography.labelSmall)
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Tips", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
 
-                        LinearProgressIndicator(
-                            progress = { telemetry.ramUsageFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(999.dp)),
-                            color = if (telemetry.isLowMemory || telemetry.ramUsageFraction > 0.85f) RoseAccent else CyanAccent
-                        )
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "RAM: ${telemetry.usedRamMb}/${telemetry.totalRamMb} MB (${telemetry.availableRamMb} MB free)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Thermostat, contentDescription = null, modifier = Modifier.size(13.dp), tint = GoldAccent)
-                                Spacer(Modifier.width(2.dp))
-                                Text(
-                                    text = "${String.format("%.1f°C", telemetry.batteryTempC)} • ${telemetry.displayMaxHz}Hz Panel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            OutlinedButton(
+                                onClick = onOpenAddonHub,
+                                modifier = Modifier.weight(1f).testTag("home_open_addon_hub_button")
+                            ) {
+                                Icon(Icons.Filled.Extension, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add-on, Chunks & 3D Selection", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -722,11 +716,11 @@ fun HomeScreen(
     if (showFpsGuideDialog) {
         AlertDialog(
             onDismissRequest = { showFpsGuideDialog = false },
-            title = { Text("Low-End FPS & Thermal Guide", fontWeight = FontWeight.Bold) },
+            title = { Text("Eco Mode & Smooth FPS Guide", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "BlockCraft Client automatically requests your display's highest refresh mode (${telemetry.displayMaxHz} Hz max) and steps down when Thermal Guard detects overheating. Inside Minecraft Settings → Video:",
+                        text = "Your panel reports ${telemetry.displayMaxHz} Hz max. External Android apps cannot force FPS above hardware or game limits. For smooth multiplayer servers, resource packs, and YouTube recording on Minecraft Bedrock 1.26.66:",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Surface(
@@ -737,8 +731,9 @@ fun HomeScreen(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("• Render Distance: 6 – 8 chunks", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                            Text("• Max Framerate: Unlimited (target ${overlayConfig.targetFps} FPS)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("• Enable Eco-Friendly Mode inside BlockCraft", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("• Render Distance: 6 – 8 chunks (Simulation: 4)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("• Max Framerate: Unlimited (Profile ${overlayConfig.targetFps} FPS)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             Text("• Fancy Graphics & Beautiful Skies: OFF", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             Text("• Smooth Lighting & Fancy Leaves: OFF", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             Text("• Anti-Aliasing: 1 (minimum)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)

@@ -1,0 +1,40 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "pack.name",
+    "description": "pack.description",
+    "uuid": "6a7f2b40-9e14-4d2c-8c11-126660000001",
+    "version": [1, 0, 0],
+    "min_engine_version": [1, 26, 66]
+  },
+  "modules": [
+    {
+      "description": "BlockCraft Builder Tools data module",
+      "type": "data",
+      "uuid": "6a7f2b40-9e14-4d2c-8c11-126660000002",
+      "version": [1, 0, 0]
+    },
+    {
+      "description": "BlockCraft Chunk Borders & 3D Selection Script API",
+      "type": "script",
+      "language": "javascript",
+      "uuid": "6a7f2b40-9e14-4d2c-8c11-126660000003",
+      "version": [1, 0, 0],
+      "entry": "scripts/main.js"
+    }
+  ],
+  "dependencies": [
+    {
+      "uuid": "8c4d1e92-3b75-4f6a-a922-126660000011",
+      "version": [1, 0, 0]
+    },
+    {
+      "module_name": "@minecraft/server",
+      "version": "1.17.0"
+    }
+  ],
+  "metadata": {
+    "authors": ["BlockCraft Client"],
+    "product_type": "addon"
+  }
+}

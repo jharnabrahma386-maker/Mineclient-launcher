@@ -4,13 +4,20 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.BedrockAddonManager
 import com.example.data.MinecraftIntegrationManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
+import com.example.domain.model.AreaMeasurement
+import com.example.domain.model.BlockPos
+import com.example.domain.model.BlockSelectionState
+import com.example.domain.model.BuildingPresetType
 import com.example.domain.model.ControlElementLayout
 import com.example.domain.model.ControlLayoutPreset
+import com.example.domain.model.CrosshairStyle
 import com.example.domain.model.MinecraftVersionTrack
 import com.example.domain.model.OverlayHudConfig
+import com.example.domain.model.SavedBuildingArea
 import com.example.domain.model.SavedSkin
 import com.example.domain.model.SkinCategory
 import com.example.domain.model.SkinModelType
@@ -175,34 +182,145 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun settingsRepository_persistsOverlayHudConfigAndControlLayouts() = runBlocking {
+    fun chunkAndRegionMath_handlesPositiveNegativeAndFullWorldHeight() {
+        val origin = BlockPos(0, -64, 0)
+        assertEquals(0, origin.chunkX)
+        assertEquals(0, origin.chunkZ)
+        assertEquals(0, origin.localX)
+        assertEquals(0, origin.regionX)
+        assertEquals(384, BlockPos.WORLD_HEIGHT)
+        assertEquals(-64, BlockPos.WORLD_MIN_Y)
+        assertEquals(319, BlockPos.WORLD_MAX_Y)
+
+        val negative = BlockPos(-1, 64, -17)
+        assertEquals(-1, negative.chunkX)
+        assertEquals(15, negative.localX)
+        assertEquals(-2, negative.chunkZ)
+        assertEquals(15, negative.localZ)
+        assertEquals(-1, negative.regionX)
+        assertEquals(-1, negative.regionZ)
+
+        val macro = BlockPos(64, 120, 127)
+        assertEquals(4, macro.chunkX)
+        assertEquals(1, macro.regionX)
+        assertEquals(0, macro.regionLocalChunkX)
+        assertEquals(1, macro.regionZ)
+        assertEquals(3, macro.regionLocalChunkZ)
+    }
+
+    @Test
+    fun blockSelectionAndPresets_measureInclusivelyAcrossChunkBoundaries() {
+        val p1 = BlockPos(-2, 60, -2)
+        val p2 = BlockPos(17, 71, 65)
+        val m = AreaMeasurement.fromCorners(p1, p2)
+        assertEquals(20, m.widthX)
+        assertEquals(68, m.lengthZ)
+        assertEquals(12, m.heightY)
+        assertEquals(1360L, m.horizontalArea)
+        assertEquals(16320L, m.volume)
+        // Chunks X: -1, 0, 1 (3); Chunks Z: -1, 0, 1, 2, 3, 4 (6) => 18 chunks
+        assertEquals(18, m.chunksCovered)
+        // Regions X: -1, 0 (2); Regions Z: -1, 0, 1 (3) => 6 regions
+        assertEquals(6, m.regionsCovered)
+
+        var st = BlockSelectionState(playerPos = BlockPos(10, 64, 10))
+            .selectPosition1(p1)
+            .selectPosition2(p2)
+            .markArea()
+        assertTrue(st.isMarked)
+        st = st.clearSelection()
+        assertEquals(null, st.measurement)
+        st = st.undo()
+        assertEquals(16320L, st.measurement?.totalSelectedBlocks)
+        st = st.redo()
+        assertEquals(null, st.measurement)
+
+        assertEquals(6, BuildingPresetType.entries.size)
+        val iron = st.applyPreset(BuildingPresetType.IRON_FARM)
+        assertEquals(21, iron.measurement?.widthX)
+        assertEquals(21, iron.measurement?.lengthZ)
+        assertEquals(14, iron.measurement?.heightY)
+    }
+
+    @Test
+    fun settingsRepository_persistsEcoModeTargetFpsCircularControlsAndAreas() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = SettingsRepository(context)
+
+        assertEquals(
+            listOf(60, 64, 75, 80, 90, 100, 110, 120, 150, 160, 250, 300),
+            OverlayHudConfig.FPS_PRESETS
+        )
+
+        val defaultControls = OverlayHudConfig.defaultControlsForPreset(ControlLayoutPreset.DEFAULT_BEDROCK)
+        assertEquals(12, defaultControls.size)
+        assertEquals(1, defaultControls.count { it.id == "crouch_sneak" })
+
         val customControls = listOf(
-            ControlElementLayout("dpad", "MOVE", 0.18f, 0.68f, 80f),
-            ControlElementLayout("jump", "CRIT", 0.82f, 0.72f, 60f)
+            ControlElementLayout("forward", "FWD", "সামনে", 0.16f, 0.56f, 54f, supportsDoubleTap = true),
+            ControlElementLayout("crouch_sneak", "CROUCH", "Sneak", 0.16f, 0.70f, 46f, isToggleable = true, supportsDoubleTap = true)
         )
         val config = OverlayHudConfig(
-            targetFps = 240,
+            ecoFriendlyMode = true,
+            targetFps = 160,
             showChunkBorders = true,
-            dynamicZoomEnabled = true,
-            zoomMultiplier = 3.5f,
-            thermalGuardEnabled = true,
-            controlPreset = ControlLayoutPreset.PRO_PVP,
+            showRegionGrid64 = true,
+            showBlockGrid1x1 = true,
+            customControlsEnabled = true,
+            replaceDefaultButtons = true,
+            showCrosshair = true,
+            crosshairStyle = CrosshairStyle.PVP_CROSS,
+            controlPreset = ControlLayoutPreset.PVP_COMBAT,
             controlElements = customControls
         )
 
         repo.saveOverlayConfig(config)
         val loaded = repo.settingsFlow.first().overlayConfig
-        assertEquals(240, loaded.targetFps)
+        assertTrue(loaded.ecoFriendlyMode)
+        assertEquals(160, loaded.targetFps)
         assertTrue(loaded.showChunkBorders)
-        assertTrue(loaded.dynamicZoomEnabled)
-        assertEquals(3.5f, loaded.zoomMultiplier, 0.01f)
-        assertTrue(loaded.thermalGuardEnabled)
-        assertEquals(ControlLayoutPreset.PRO_PVP, loaded.controlPreset)
+        assertTrue(loaded.showRegionGrid64)
+        assertTrue(loaded.showBlockGrid1x1)
+        assertTrue(loaded.customControlsEnabled)
+        assertTrue(loaded.replaceDefaultButtons)
+        assertTrue(loaded.showCrosshair)
+        assertEquals(CrosshairStyle.PVP_CROSS, loaded.crosshairStyle)
+        assertEquals(ControlLayoutPreset.PVP_COMBAT, loaded.controlPreset)
         assertEquals(2, loaded.controlElements.size)
-        assertEquals("dpad", loaded.controlElements[0].id)
-        assertEquals(0.18f, loaded.controlElements[0].xFraction, 0.001f)
+
+        val area = SavedBuildingArea(
+            id = "a1",
+            name = "Starter House",
+            presetType = BuildingPresetType.HOUSE,
+            pos1 = BlockPos(0, 64, 0),
+            pos2 = BlockPos(15, 75, 15)
+        )
+        repo.saveBuildingAreas(listOf(area))
+        val loadedAreas = repo.settingsFlow.first().savedBuildingAreas
+        assertEquals(1, loadedAreas.size)
+        assertEquals("Starter House", loadedAreas[0].name)
+    }
+
+    @Test
+    fun bedrockAddonManager_buildsAndValidates12666McAddon() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = BedrockAddonManager(context)
+        val outDir = File(context.filesDir, "test_addons")
+        val file = manager.buildMcAddonFile(
+            overlayConfig = OverlayHudConfig(showChunkBorders = true, ecoFriendlyMode = true),
+            selectionColorHex = 0xFF29B6F6.toInt(),
+            selectionTransparency = 0.35f,
+            savedAreas = listOf(
+                SavedBuildingArea("s1", "Base", BuildingPresetType.HOUSE, BlockPos(0, 64, 0), BlockPos(15, 75, 15))
+            ),
+            outputDir = outDir
+        ).getOrThrow()
+
+        assertTrue(file.exists())
+        val report = manager.validateAddonArchive(file)
+        assertTrue("Expected valid 1.26.66 .mcaddon: ${report.summary}", report.isValid)
+        assertEquals("1.26.66", report.minEngineVersion)
+        assertTrue(SkinPresets.supportedMinecraftVersions.any { it.versionName == "1.26.66" })
     }
 
     @Test
@@ -215,8 +333,20 @@ class ExampleRobolectricTest {
         assertEquals("blockcrafter@example.com", connected.gamerEmail)
         assertEquals("blockcrafter", connected.gamerTag)
 
+        repo.saveGamerProfile(
+            email = "blockcrafter@example.com",
+            gamertag = "EmeraldProYT",
+            xboxLinkedGamertag = "EmeraldProYT",
+            linkWithXbox = true
+        )
+        val linked = repo.settingsFlow.first()
+        assertEquals("EmeraldProYT", linked.gamerTag)
+        assertEquals("EmeraldProYT", linked.xboxLinkedGamertag)
+        assertTrue(linked.isXboxGamertagLinked)
+
         repo.signOutGamerProfile()
         val signedOut = repo.settingsFlow.first()
         assertTrue(!signedOut.isProfileConnected)
+        assertTrue(!signedOut.isXboxGamertagLinked)
     }
 }

@@ -146,6 +146,19 @@ class MinecraftIntegrationManager(private val context: Context) {
         }
     }
 
+    fun openXboxChangeGamertagPortal(): LaunchResult {
+        return try {
+            val webIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://social.xbox.com/changegamertag")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(webIntent)
+            LaunchResult.OpenedPlayStore
+        } catch (e: Exception) {
+            openXboxAccountManager()
+        }
+    }
+
     fun openExternalUrl(url: String): LaunchResult {
         return try {
             val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))

@@ -17,18 +17,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,10 +44,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,7 +62,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -344,20 +353,29 @@ fun GamerProfileSheet(
     installedInfo: InstalledMinecraftInfo,
     pickedSavedEmail: String?,
     onPickSavedEmail: () -> Unit,
-    onSaveAndLaunch: (String, String) -> Unit,
-    onSaveOnly: (String, String) -> Unit,
+    onSaveAndLaunch: (email: String, gamertag: String, xboxTag: String, linkXbox: Boolean) -> Unit,
+    onSaveOnly: (email: String, gamertag: String, xboxTag: String, linkXbox: Boolean) -> Unit,
+    onSyncGamertagOnXbox: (String) -> Unit,
     onOpenXboxAccount: () -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var emailInput by remember(settings.gamerEmail) { mutableStateOf(settings.gamerEmail) }
     var gamertagInput by remember(settings.gamerTag) { mutableStateOf(settings.gamerTag) }
+    var xboxTagInput by remember(settings.xboxLinkedGamertag) {
+        mutableStateOf(settings.xboxLinkedGamertag.ifBlank { settings.gamerTag })
+    }
+    var linkWithXbox by remember(settings.isXboxGamertagLinked) { mutableStateOf(settings.isXboxGamertagLinked) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(pickedSavedEmail) {
         if (!pickedSavedEmail.isNullOrBlank()) {
             emailInput = pickedSavedEmail
             if (gamertagInput.isBlank()) {
-                gamertagInput = pickedSavedEmail.substringBefore("@").take(18)
+                val derived = pickedSavedEmail.substringBefore("@").take(16)
+                gamertagInput = derived
+                if (xboxTagInput.isBlank()) xboxTagInput = derived
             }
         }
     }
@@ -367,21 +385,31 @@ fun GamerProfileSheet(
         clean.isNotEmpty() && Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(clean)
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val effectiveTag = gamertagInput.trim().ifBlank {
+        emailInput.trim().substringBefore("@").take(16).ifBlank { "Player" }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Compact Header Row with Circular DP + Status + Pick Email Shortcut
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(modifier = Modifier.size(64.dp)) {
+                Box(modifier = Modifier.size(54.dp)) {
                     Box(
                         modifier = Modifier
-                            .size(62.dp)
+                            .size(52.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .border(
@@ -409,14 +437,14 @@ fun GamerProfileSheet(
                                 imageVector = Icons.Filled.AccountCircle,
                                 contentDescription = null,
                                 tint = CyanAccent,
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(38.dp)
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .size(16.dp)
+                            .size(14.dp)
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surface)
                             .padding(2.dp)
@@ -426,165 +454,255 @@ fun GamerProfileSheet(
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (settings.isProfileConnected) {
+                                settings.gamerTag.ifBlank { "Minecraft Player" }
+                            } else {
+                                "Minecraft / Xbox Profile"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (settings.isXboxGamertagLinked && settings.xboxLinkedGamertag.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = EmeraldPrimary.copy(alpha = 0.2f)
+                            ) {
+                                Text(
+                                    text = "XBOX LINKED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldGlow,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = if (settings.isProfileConnected) {
-                            settings.gamerTag.ifBlank { "Minecraft Player" }
+                            "${settings.gamerEmail} • ${if (settings.isXboxGamertagLinked) "Xbox: ${settings.xboxLinkedGamertag}" else "Local Profile"}"
                         } else {
-                            "Minecraft / Xbox Profile"
+                            "1-Tap Saved Email • Custom Gamertag • Zero Password"
                         },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = if (settings.isProfileConnected) {
-                            "Saved Account: ${settings.gamerEmail}"
-                        } else {
-                            "1-Tap Saved Email • Zero Password Needed"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (settings.isProfileConnected) EmeraldGlow else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+
+                FilledTonalButton(
+                    onClick = onPickSavedEmail,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("pick_saved_email_button")
+                ) {
+                    Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Pick Email", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+
+                if (settings.isProfileConnected) {
+                    TextButton(
+                        onClick = {
+                            onSignOut()
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("profile_signout_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Sign Out", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
-            FilledTonalButton(
-                onClick = onPickSavedEmail,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("pick_saved_email_button")
-            ) {
-                Icon(Icons.Filled.AccountCircle, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "Pick Saved Google / Xbox Email (No Password)",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            OutlinedTextField(
-                value = emailInput,
-                onValueChange = { emailInput = it },
-                label = { Text("Saved Google / Microsoft Email") },
-                placeholder = { Text("player@gmail.com") },
-                leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_email_input")
-            )
-
-            OutlinedTextField(
-                value = gamertagInput,
-                onValueChange = { gamertagInput = it },
-                label = { Text("Gamertag / Display Name (Optional)") },
-                placeholder = { Text("Auto-filled from email if blank") },
-                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_gamertag_input")
-            )
-
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
-            ) {
-                Text(
-                    text = "Only your email address is required — never any Google or Microsoft password. " +
-                        "BlockCraft saves your gamer profile locally and launches the official Minecraft app, " +
-                        "which keeps using your already signed-in Xbox / Microsoft account.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(12.dp)
-                )
-            }
-
-            Button(
-                onClick = {
-                    onSaveAndLaunch(emailInput, gamertagInput)
-                    if (emailValid) onDismiss()
-                },
-                enabled = emailValid,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = EmeraldPrimary,
-                    contentColor = Color(0xFF041A0B)
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("profile_connect_and_launch_button")
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (installedInfo.isAnyInstalled) {
-                        "SIGN IN & LAUNCH GAME"
-                    } else {
-                        "SAVE PROFILE & LAUNCH"
-                    },
-                    fontWeight = FontWeight.ExtraBold
-                )
-            }
-
+            // Landscape-friendly side-by-side Email & Custom Gamertag fields
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = emailInput,
+                    onValueChange = { emailInput = it },
+                    label = { Text("Google / Microsoft Email") },
+                    placeholder = { Text("player@gmail.com") },
+                    leadingIcon = { Icon(Icons.Filled.Email, contentDescription = null) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("profile_email_input")
+                )
+
+                OutlinedTextField(
+                    value = gamertagInput,
+                    onValueChange = { next ->
+                        val trimmed = next.take(16)
+                        gamertagInput = trimmed
+                        if (linkWithXbox) xboxTagInput = trimmed
+                    },
+                    label = { Text("Custom Gamertag / Display Name (${gamertagInput.length}/16)") },
+                    placeholder = { Text("Your custom player name") },
+                    leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("profile_gamertag_input")
+                )
+            }
+
+            // Primary Action Row ALWAYS visible above the fold in landscape: Save Profile + Sign In & Launch Game
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     onClick = {
-                        onSaveOnly(emailInput, gamertagInput)
+                        onSaveOnly(emailInput, gamertagInput, xboxTagInput, linkWithXbox)
                         if (emailValid) onDismiss()
                     },
                     enabled = emailValid,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, if (emailValid) CyanAccent else MaterialTheme.colorScheme.outline),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.42f)
+                        .height(48.dp)
                         .testTag("profile_save_button")
                 ) {
-                    Text("Save Profile")
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("SAVE PROFILE", fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 }
-                OutlinedButton(
-                    onClick = onOpenXboxAccount,
+
+                Button(
+                    onClick = {
+                        onSaveAndLaunch(emailInput, gamertagInput, xboxTagInput, linkWithXbox)
+                        if (emailValid) onDismiss()
+                    },
+                    enabled = emailValid,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldPrimary,
+                        contentColor = Color(0xFF041A0B)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("profile_open_xbox_button")
+                        .weight(0.58f)
+                        .height(48.dp)
+                        .testTag("profile_connect_and_launch_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (installedInfo.isAnyInstalled) {
+                            "SIGN IN & LAUNCH GAME"
+                        } else {
+                            "SAVE & LAUNCH MINECRAFT"
+                        },
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (installedInfo.isXboxAppInstalled) "Xbox App" else "Xbox Web")
                 }
             }
 
-            if (settings.isProfileConnected) {
-                TextButton(
-                    onClick = {
-                        onSignOut()
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .testTag("profile_signout_button")
+            // Link with Official Minecraft PE Xbox / Microsoft Gamertag Card
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                border = BorderStroke(
+                    1.dp,
+                    if (linkWithXbox) EmeraldPrimary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.Link, contentDescription = null, tint = EmeraldGlow, modifier = Modifier.size(18.dp))
+                            Column {
+                                Text(
+                                    text = "Link with Official Minecraft PE Xbox / Microsoft Gamertag",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Keeps your BlockCraft display name matched with your Xbox Live gamertag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = linkWithXbox,
+                            onCheckedChange = { enabled ->
+                                linkWithXbox = enabled
+                                if (enabled && xboxTagInput.isBlank()) {
+                                    xboxTagInput = effectiveTag
+                                }
+                            },
+                            modifier = Modifier.testTag("profile_link_xbox_switch")
+                        )
+                    }
+
+                    if (linkWithXbox) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = xboxTagInput,
+                                onValueChange = { xboxTagInput = it.take(16) },
+                                label = { Text("Official Xbox Live Gamertag") },
+                                placeholder = { Text("Same as Minecraft PE gamertag") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_xbox_gamertag_input")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val tagToCopy = xboxTagInput.trim().ifBlank { effectiveTag }
+                                    clipboard.setText(AnnotatedString(tagToCopy))
+                                    onSyncGamertagOnXbox(tagToCopy)
+                                },
+                                modifier = Modifier.testTag("profile_sync_xbox_gamertag_button")
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy & Update on Xbox", style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenXboxAccount,
+                                modifier = Modifier.testTag("profile_open_xbox_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (installedInfo.isXboxAppInstalled) "Xbox App" else "Xbox Web", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Honest Note: No password is ever needed here. Your custom gamertag saves immediately inside BlockCraft Client. Because Microsoft secures Xbox Live accounts and Android sandboxes Minecraft PE, changing your official in-game Xbox gamertag must be confirmed inside Microsoft's Change Gamertag page (use 'Copy & Update on Xbox') or Minecraft → Settings → Profile.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Sign Out Profile")
                 }
             }
             Spacer(Modifier.height(10.dp))

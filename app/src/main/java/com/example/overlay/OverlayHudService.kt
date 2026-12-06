@@ -13,12 +13,14 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Choreographer
@@ -34,12 +36,16 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.SystemTelemetryManager
+import com.example.domain.model.BlockSelectionState
+import com.example.domain.model.ControlElementLayout
+import com.example.domain.model.CrosshairStyle
 import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.SystemTelemetrySnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -49,6 +55,9 @@ object OverlayStateBus {
 
     private val _config = MutableStateFlow(OverlayHudConfig())
     val config: StateFlow<OverlayHudConfig> = _config.asStateFlow()
+
+    private val _selection = MutableStateFlow(BlockSelectionState())
+    val selection: StateFlow<BlockSelectionState> = _selection.asStateFlow()
 
     private val _telemetry = MutableStateFlow(SystemTelemetrySnapshot())
     val telemetry: StateFlow<SystemTelemetrySnapshot> = _telemetry.asStateFlow()
@@ -61,6 +70,10 @@ object OverlayStateBus {
         _config.value = newConfig
     }
 
+    fun updateSelection(newSelection: BlockSelectionState) {
+        _selection.value = newSelection
+    }
+
     fun updateTelemetry(snapshot: SystemTelemetrySnapshot) {
         _telemetry.value = snapshot
     }
@@ -70,9 +83,8 @@ class OverlayHudService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "blockcraft_overlay_hud"
-        private const val NOTIFICATION_ID = 2670
+        private const val NOTIFICATION_ID = 2666
         const val ACTION_STOP = "com.example.overlay.ACTION_STOP"
-        const val ACTION_REFRESH = "com.example.overlay.ACTION_REFRESH"
 
         fun start(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false
@@ -99,6 +111,7 @@ class OverlayHudService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var visualCanvasView: OverlayVisualCanvasView? = null
+    private var visualParams: WindowManager.LayoutParams? = null
     private var hudContainer: LinearLayout? = null
     private var hudParams: WindowManager.LayoutParams? = null
     private var pillTextView: TextView? = null
@@ -115,12 +128,11 @@ class OverlayHudService : Service() {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!choreographerRunning) return
-            if (fpsWindowStartNs == 0L) {
-                fpsWindowStartNs = frameTimeNanos
-            }
+            if (fpsWindowStartNs == 0L) fpsWindowStartNs = frameTimeNanos
             frameCount++
             val elapsedNs = frameTimeNanos - fpsWindowStartNs
-            if (elapsedNs >= 500_000_000L) {
+            val windowNs = if (OverlayStateBus.config.value.ecoFriendlyMode) 1_000_000_000L else 600_000_000L
+            if (elapsedNs >= windowNs) {
                 val fps = (frameCount * 1_000_000_000.0 / elapsedNs).roundToInt().coerceIn(1, 360)
                 currentMeasuredFps = fps
                 frameCount = 0
@@ -130,17 +142,18 @@ class OverlayHudService : Service() {
         }
     }
 
-    private val telemetryTicker = object : Runnable {
+    private val ticker = object : Runnable {
         override fun run() {
             val cfg = OverlayStateBus.config.value
-            val snapshot = telemetryManager.captureSnapshot(
+            val snap = telemetryManager.captureSnapshot(
                 measuredFps = currentMeasuredFps,
                 displayMaxHz = deviceMaxHz,
-                thermalGuardEnabled = cfg.thermalGuardEnabled
+                thermalGuardEnabled = cfg.ecoFriendlyMode
             )
-            OverlayStateBus.updateTelemetry(snapshot)
-            refreshHudViews(cfg, snapshot)
-            mainHandler.postDelayed(this, if (snapshot.thermalThrottleEngaged) 1500L else 850L)
+            OverlayStateBus.updateTelemetry(snap)
+            refreshHudViews(cfg, OverlayStateBus.selection.value, snap)
+            // Eco Mode doubles polling interval to save battery & reduce overhead during servers/recording
+            mainHandler.postDelayed(this, if (cfg.ecoFriendlyMode) 2200L else 1000L)
         }
     }
 
@@ -170,7 +183,7 @@ class OverlayHudService : Service() {
 
         choreographerRunning = true
         Choreographer.getInstance().postFrameCallback(frameCallback)
-        mainHandler.post(telemetryTicker)
+        mainHandler.post(ticker)
         OverlayStateBus.setRunning(true)
     }
 
@@ -179,15 +192,18 @@ class OverlayHudService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val cfg = OverlayStateBus.config.value
-        refreshHudViews(cfg, OverlayStateBus.telemetry.value)
+        refreshHudViews(
+            OverlayStateBus.config.value,
+            OverlayStateBus.selection.value,
+            OverlayStateBus.telemetry.value
+        )
         return START_STICKY
     }
 
     override fun onDestroy() {
         choreographerRunning = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
-        mainHandler.removeCallbacks(telemetryTicker)
+        mainHandler.removeCallbacks(ticker)
         visualCanvasView?.let { runCatching { windowManager.removeView(it) } }
         hudContainer?.let { runCatching { windowManager.removeView(it) } }
         visualCanvasView = null
@@ -196,26 +212,32 @@ class OverlayHudService : Service() {
         super.onDestroy()
     }
 
-    private fun overlayWindowType(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-    }
 
-    private fun detectMaxDisplayHz(): Int {
-        return runCatching {
-            @Suppress("DEPRECATION")
-            val display = windowManager.defaultDisplay
-            val max = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: display?.refreshRate ?: 60f
-            max.roundToInt().coerceAtLeast(60)
-        }.getOrDefault(60)
-    }
+    private fun detectMaxDisplayHz(): Int = runCatching {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay
+        val max = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: display?.refreshRate ?: 60f
+        max.roundToInt().coerceAtLeast(60)
+    }.getOrDefault(60)
 
     private fun attachVisualCanvasOverlay() {
-        val canvasView = OverlayVisualCanvasView(this)
+        val canvasView = OverlayVisualCanvasView(this) { id, nx, ny ->
+            val current = OverlayStateBus.config.value
+            val updated = current.copy(
+                controlElements = current.controlElements.map { el ->
+                    if (el.id == id) el.copy(xFraction = nx.coerceIn(0.04f, 0.96f), yFraction = ny.coerceIn(0.06f, 0.94f))
+                    else el
+                }
+            )
+            OverlayStateBus.updateConfig(updated)
+        }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -230,6 +252,25 @@ class OverlayHudService : Service() {
         runCatching {
             windowManager.addView(canvasView, params)
             visualCanvasView = canvasView
+            visualParams = params
+        }
+    }
+
+    private fun updateCanvasTouchability(cfg: OverlayHudConfig) {
+        val view = visualCanvasView ?: return
+        val params = visualParams ?: return
+        val wantsTouch = cfg.customControlsEnabled && (cfg.editLayoutMode || cfg.interactiveGestureHud)
+        val newFlags = if (wantsTouch) {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        }
+        if (params.flags != newFlags) {
+            params.flags = newFlags
+            runCatching { windowManager.updateViewLayout(view, params) }
         }
     }
 
@@ -246,79 +287,79 @@ class OverlayHudService : Service() {
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding(dp(12), dp(7), dp(12), dp(7))
             background = GradientDrawable().apply {
-                setColor(Color.argb(220, 14, 22, 32))
+                setColor(Color.argb(225, 12, 20, 30))
                 cornerRadius = dp(999).toFloat()
-                setStroke(dp(1.5f), Color.rgb(34, 211, 138))
+                setStroke(dp(1.5f), Color.rgb(0, 230, 118))
             }
         }
         pillTextView = pill
 
-        val buttonsCol = LinearLayout(this).apply {
+        val menuContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
-                setColor(Color.argb(236, 12, 18, 28))
+                setColor(Color.argb(238, 12, 18, 28))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1.2f), Color.rgb(34, 211, 238))
+                setStroke(dp(1f), Color.argb(180, 0, 229, 255))
             }
         }
-        menuButtonsContainer = buttonsCol
+        menuButtonsContainer = menuContent
 
         val scroll = ScrollView(this).apply {
             visibility = View.GONE
-            addView(buttonsCol)
+            addView(menuContent)
         }
         menuScrollView = scroll
 
         root.addView(pill)
-        val scrollLp = LinearLayout.LayoutParams(dp(230), dp(250)).apply {
-            topMargin = dp(6)
-        }
-        root.addView(scroll, scrollLp)
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(dp(236), dp(290)).apply {
+                topMargin = dp(6)
+            }
+        )
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = dp(16)
-            y = dp(16)
+            y = dp(18)
         }
-        hudParams = params
 
-        var startX = 0
-        var startY = 0
-        var touchStartX = 0f
-        var touchStartY = 0f
-        var isDragging = false
+        var initialX = 0
+        var initialY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var dragging = false
 
         pill.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startX = params.x
-                    startY = params.y
-                    touchStartX = event.rawX
-                    touchStartY = event.rawY
-                    isDragging = false
+                    initialX = params.x
+                    initialY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    dragging = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchStartX).roundToInt()
-                    val dy = (event.rawY - touchStartY).roundToInt()
-                    if (abs(dx) > dp(5) || abs(dy) > dp(5)) {
-                        isDragging = true
-                        params.x = (startX + dx).coerceAtLeast(0)
-                        params.y = (startY + dy).coerceAtLeast(0)
+                    val dx = (event.rawX - touchX).roundToInt()
+                    val dy = (event.rawY - touchY).roundToInt()
+                    if (abs(dx) > 8 || abs(dy) > 8) {
+                        dragging = true
+                        params.x = (initialX + dx).coerceAtLeast(0)
+                        params.y = (initialY + dy).coerceAtLeast(0)
                         runCatching { windowManager.updateViewLayout(root, params) }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                    if (!dragging) {
                         isMenuExpanded = !isMenuExpanded
                         scroll.visibility = if (isMenuExpanded) View.VISIBLE else View.GONE
                         if (isMenuExpanded) {
@@ -334,41 +375,31 @@ class OverlayHudService : Service() {
         runCatching {
             windowManager.addView(root, params)
             hudContainer = root
+            hudParams = params
         }
     }
 
-    private fun refreshHudViews(cfg: OverlayHudConfig, snap: SystemTelemetrySnapshot) {
-        val parts = mutableListOf("BC")
-        if (cfg.showFpsMonitor) {
-            parts.add("${snap.measuredFps} FPS")
-        }
-        if (cfg.showMemoryMonitor && snap.totalRamMb > 0) {
-            val pct = (snap.ramUsageFraction * 100f).roundToInt()
-            parts.add("RAM ${pct}%")
-        }
-        if (cfg.showThermalMonitor && snap.batteryTempC > 0f) {
-            val tempStr = String.format("%.1f°C", snap.batteryTempC)
-            parts.add(if (snap.thermalThrottleEngaged) "HOT $tempStr" else tempStr)
-        }
-        if (cfg.dynamicZoomEnabled) {
-            parts.add("${cfg.zoomMultiplier}x")
-        }
-
+    private fun refreshHudViews(
+        cfg: OverlayHudConfig,
+        selection: BlockSelectionState,
+        snap: SystemTelemetrySnapshot
+    ) {
         pillTextView?.apply {
-            text = parts.joinToString(" • ")
             alpha = cfg.hudOpacity.coerceIn(0.35f, 1f)
-            val borderCol = when {
-                snap.thermalThrottleEngaged -> Color.rgb(245, 158, 11)
-                cfg.dynamicZoomEnabled -> Color.rgb(34, 211, 238)
-                else -> Color.rgb(34, 211, 138)
-            }
-            (background as? GradientDrawable)?.setStroke(dp(1.5f), borderCol)
+            val parts = mutableListOf("BC")
+            if (cfg.showFpsBadge) parts.add("${snap.measuredFps} FPS (T:${cfg.targetFps})")
+            if (cfg.ecoFriendlyMode) parts.add("ECO")
+            if (cfg.showChunkBorders) parts.add("16×16")
+            if (cfg.customControlsEnabled) parts.add(if (cfg.replaceDefaultButtons) "HUD:REPL" else "CTRL")
+            text = parts.joinToString(" • ")
+            (background as? GradientDrawable)?.setStroke(
+                dp(1.5f),
+                if (cfg.ecoFriendlyMode) Color.rgb(174, 234, 0) else Color.rgb(0, 230, 118)
+            )
         }
 
-        visualCanvasView?.apply {
-            updateState(cfg)
-            invalidate()
-        }
+        updateCanvasTouchability(cfg)
+        visualCanvasView?.updateState(cfg, selection)
 
         if (isMenuExpanded) {
             rebuildMenuButtons(cfg, snap)
@@ -376,249 +407,341 @@ class OverlayHudService : Service() {
     }
 
     private fun rebuildMenuButtons(cfg: OverlayHudConfig, snap: SystemTelemetrySnapshot) {
-        val col = menuButtonsContainer ?: return
-        col.removeAllViews()
+        val box = menuButtonsContainer ?: return
+        box.removeAllViews()
 
-        val header = TextView(this).apply {
-            text = "BLOCKCRAFT HUD • ${cfg.targetFps} FPS Target (${snap.displayMaxHz}Hz Max)"
-            setTextColor(Color.rgb(34, 211, 238))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(4), 0, dp(4), dp(6))
-        }
-        col.addView(header)
-
-        if (snap.totalRamMb > 0) {
-            val ramInfo = TextView(this).apply {
-                text = "RAM: ${snap.usedRamMb}/${snap.totalRamMb} MB • Temp: ${String.format("%.1f°C", snap.batteryTempC)} (${snap.thermalLevel.label})"
-                setTextColor(if (snap.thermalThrottleEngaged) Color.rgb(251, 191, 36) else Color.LTGRAY)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-                setPadding(dp(4), 0, dp(4), dp(6))
+        fun addHeader(title: String) {
+            val tv = TextView(this).apply {
+                text = title
+                setTextColor(Color.rgb(0, 229, 255))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(2), dp(5), dp(2), dp(2))
             }
-            col.addView(ramInfo)
+            box.addView(tv)
         }
 
-        fun addToggle(label: String, active: Boolean, onClick: () -> Unit) {
+        fun addToggle(label: String, enabled: Boolean, activeColor: Int = Color.rgb(0, 230, 118), onClick: () -> Unit) {
             val btn = Button(this).apply {
-                text = if (active) "● $label: ON" else "○ $label: OFF"
+                text = "$label: ${if (enabled) "ON" else "OFF"}"
                 isAllCaps = false
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(if (active) Color.rgb(6, 28, 14) else Color.WHITE)
+                setTextColor(if (enabled) Color.rgb(6, 20, 12) else Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
-                    setColor(if (active) Color.rgb(34, 211, 138) else Color.rgb(30, 41, 59))
+                    setColor(if (enabled) activeColor else Color.argb(215, 28, 38, 52))
                     cornerRadius = dp(9).toFloat()
                 }
+                minHeight = 0
                 minimumHeight = 0
-                minHeight = dp(34)
-                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setPadding(dp(10), dp(7), dp(10), dp(7))
                 setOnClickListener {
                     onClick()
-                    refreshHudViews(OverlayStateBus.config.value, OverlayStateBus.telemetry.value)
+                    val next = OverlayStateBus.config.value
+                    refreshHudViews(next, OverlayStateBus.selection.value, snap)
                 }
             }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(5) }
-            col.addView(btn, lp)
+            box.addView(
+                btn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+            )
         }
 
-        addToggle("FPS Monitor", cfg.showFpsMonitor) {
-            OverlayStateBus.updateConfig(cfg.copy(showFpsMonitor = !cfg.showFpsMonitor))
-        }
-        addToggle("Memory Monitor", cfg.showMemoryMonitor) {
-            OverlayStateBus.updateConfig(cfg.copy(showMemoryMonitor = !cfg.showMemoryMonitor))
-        }
-        addToggle("Chunk Borders Guide", cfg.showChunkBorders) {
+        addHeader("BLOCKCRAFT HUD • ${snap.displayMaxHz}Hz PANEL")
+
+        // Chunk Border section
+        addToggle("Chunk Border (16×16)", cfg.showChunkBorders, cfg.chunkBorderColorHex) {
             OverlayStateBus.updateConfig(cfg.copy(showChunkBorders = !cfg.showChunkBorders))
         }
-        addToggle("Zoom Scope (${cfg.zoomMultiplier}x)", cfg.dynamicZoomEnabled) {
-            OverlayStateBus.updateConfig(cfg.copy(dynamicZoomEnabled = !cfg.dynamicZoomEnabled))
+        addToggle("64×64 Region Grid", cfg.showRegionGrid64, cfg.regionBorderColorHex) {
+            OverlayStateBus.updateConfig(cfg.copy(showRegionGrid64 = !cfg.showRegionGrid64))
         }
-        addToggle("PvP Crosshair", cfg.showCrosshair) {
+        addToggle("1×1 Block Grid", cfg.showBlockGrid1x1, cfg.blockGridColorHex) {
+            OverlayStateBus.updateConfig(cfg.copy(showBlockGrid1x1 = !cfg.showBlockGrid1x1))
+        }
+
+        addHeader("CIRCULAR CUSTOM CONTROLS")
+        addToggle("Custom Controls", cfg.customControlsEnabled) {
+            OverlayStateBus.updateConfig(cfg.copy(customControlsEnabled = !cfg.customControlsEnabled))
+        }
+        addToggle("Replace Default Buttons", cfg.replaceDefaultButtons, Color.rgb(255, 193, 7)) {
+            val nextReplace = !cfg.replaceDefaultButtons
+            OverlayStateBus.updateConfig(
+                cfg.copy(
+                    replaceDefaultButtons = nextReplace,
+                    customControlsEnabled = if (nextReplace) true else cfg.customControlsEnabled
+                )
+            )
+        }
+        addToggle("Edit / Move Layout", cfg.editLayoutMode, Color.rgb(179, 136, 255)) {
+            OverlayStateBus.updateConfig(
+                cfg.copy(
+                    editLayoutMode = !cfg.editLayoutMode,
+                    interactiveGestureHud = false,
+                    customControlsEnabled = true
+                )
+            )
+        }
+        addToggle("Test Gesture HUD", cfg.interactiveGestureHud, Color.rgb(0, 229, 255)) {
+            OverlayStateBus.updateConfig(
+                cfg.copy(
+                    interactiveGestureHud = !cfg.interactiveGestureHud,
+                    editLayoutMode = false,
+                    customControlsEnabled = true
+                )
+            )
+        }
+        addToggle("Center Crosshair", cfg.showCrosshair, Color.rgb(255, 255, 255)) {
             OverlayStateBus.updateConfig(cfg.copy(showCrosshair = !cfg.showCrosshair))
         }
-        addToggle("Control Layout (${cfg.controlPreset.label})", cfg.showControlLayout) {
-            OverlayStateBus.updateConfig(cfg.copy(showControlLayout = !cfg.showControlLayout))
-        }
-        addToggle("Thermal Guard", cfg.thermalGuardEnabled) {
-            OverlayStateBus.updateConfig(cfg.copy(thermalGuardEnabled = !cfg.thermalGuardEnabled))
+
+        addHeader("ECO MODE & TARGET FPS")
+        addToggle("Eco-Friendly Mode", cfg.ecoFriendlyMode, Color.rgb(174, 234, 0)) {
+            OverlayStateBus.updateConfig(cfg.copy(ecoFriendlyMode = !cfg.ecoFriendlyMode))
         }
 
-        // Cycle zoom multiplier button
-        val zoomCycle = Button(this).apply {
-            text = "Cycle Zoom: ${cfg.zoomMultiplier}x →"
+        val fpsBtn = Button(this).apply {
+            text = "Target FPS: ${cfg.targetFps} (Tap to cycle)"
             isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            setTextColor(Color.rgb(34, 211, 238))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(22, 34, 52))
+                setColor(Color.argb(225, 36, 52, 74))
                 cornerRadius = dp(9).toFloat()
+                setStroke(dp(1f), Color.rgb(0, 229, 255))
             }
-            minHeight = dp(32)
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             setOnClickListener {
-                val next = when {
-                    cfg.zoomMultiplier < 1.8f -> 2.0f
-                    cfg.zoomMultiplier < 2.8f -> 3.0f
-                    cfg.zoomMultiplier < 3.8f -> 4.0f
-                    else -> 1.5f
-                }
-                OverlayStateBus.updateConfig(cfg.copy(dynamicZoomEnabled = true, zoomMultiplier = next))
-                refreshHudViews(OverlayStateBus.config.value, OverlayStateBus.telemetry.value)
+                val list = OverlayHudConfig.FPS_PRESETS
+                val idx = list.indexOf(cfg.targetFps).let { if (it < 0) 0 else (it + 1) % list.size }
+                OverlayStateBus.updateConfig(cfg.copy(targetFps = list[idx]))
+                refreshHudViews(OverlayStateBus.config.value, OverlayStateBus.selection.value, snap)
             }
         }
-        col.addView(
-            zoomCycle,
+        box.addView(
+            fpsBtn,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(5) }
+            ).apply { topMargin = dp(4) }
         )
 
-        val openAppBtn = Button(this).apply {
-            text = "Open BlockCraft Studio"
+        addToggle("Coords & Block Count", cfg.showCoordinatesHud) {
+            OverlayStateBus.updateConfig(cfg.copy(showCoordinatesHud = !cfg.showCoordinatesHud))
+        }
+
+        val note = TextView(this).apply {
+            text = "Note: HUD controls overlay Minecraft visually; hide/adjust built-in buttons inside Minecraft Settings → Touch."
+            setTextColor(Color.argb(190, 200, 214, 230))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            setPadding(dp(2), dp(6), dp(2), dp(2))
+        }
+        box.addView(note)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val appBtn = Button(this).apply {
+            text = "Client UI"
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(67, 56, 202))
-                cornerRadius = dp(9).toFloat()
+                setColor(Color.rgb(42, 62, 88))
+                cornerRadius = dp(8).toFloat()
             }
-            minHeight = dp(32)
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             setOnClickListener {
-                isMenuExpanded = false
-                menuScrollView?.visibility = View.GONE
-                val launch = Intent(this@OverlayHudService, MainActivity::class.java).apply {
+                val i = Intent(this@OverlayHudService, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
-                startActivity(launch)
+                startActivity(i)
+                isMenuExpanded = false
+                menuScrollView?.visibility = View.GONE
             }
         }
-        col.addView(
-            openAppBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(5) }
-        )
-
-        val closeBtn = Button(this).apply {
-            text = "Close Overlay"
+        val stopBtn = Button(this).apply {
+            text = "Close HUD"
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
-                setColor(Color.rgb(185, 28, 28))
-                cornerRadius = dp(9).toFloat()
+                setColor(Color.rgb(168, 42, 62))
+                cornerRadius = dp(8).toFloat()
             }
-            minHeight = dp(32)
+            minHeight = 0; minimumHeight = 0
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             setOnClickListener { stopSelf() }
         }
-        col.addView(
-            closeBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        row.addView(appBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row.addView(stopBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "BlockCraft In-Game HUD Overlay",
+                "BlockCraft Floating HUD",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active floating FPS, RAM, thermal & chunk guide overlay."
+                description = "Active floating chunk guide, crosshair, and circular controls overlay."
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
     }
 
     private fun buildNotification(): Notification {
-        val stopIntent = Intent(this, OverlayHudService::class.java).apply {
-            action = ACTION_STOP
-        }
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val openPending = PendingIntent.getActivity(
-            this,
-            2,
+        val openApp = PendingIntent.getActivity(
+            this, 0,
             Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
+        val stopIntent = PendingIntent.getService(
+            this, 1,
+            Intent(this, OverlayHudService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("BlockCraft HUD Overlay Active")
-            .setContentText("Tap floating BC pill over Minecraft to open modular menu.")
+            .setContentTitle("BlockCraft HUD Active")
+            .setContentText("Tap the floating 'BC' pill to toggle Chunk Borders, Eco Mode & Controls.")
             .setOngoing(true)
-            .setContentIntent(openPending)
-            .addAction(0, "Stop Overlay", stopPending)
+            .setContentIntent(openApp)
+            .addAction(0, "Close HUD", stopIntent)
             .build()
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
-    private fun dp(value: Float): Int = (value * resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).roundToInt()
+
+    private fun dp(value: Float): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics).roundToInt()
 }
 
-private class OverlayVisualCanvasView(context: Context) : View(context) {
+private class OverlayVisualCanvasView(
+    context: Context,
+    private val onMoveControl: (String, Float, Float) -> Unit
+) : View(context) {
 
     private var config: OverlayHudConfig = OverlayHudConfig()
+    private var selection: BlockSelectionState = BlockSelectionState()
 
-    private val chunkMajorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(140, 250, 204, 21)
-        strokeWidth = 2.5f
-        style = Paint.Style.STROKE
-        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
-    }
-    private val chunkSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(64, 34, 211, 238)
-        strokeWidth = 1.2f
-        style = Paint.Style.STROKE
-    }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(210, 250, 204, 21)
-        textSize = 26f
+    private val pressedIds = mutableSetOf<String>()
+    private var sneakLatched = false
+    private var sprintLatched = false
+    private var flightStatusText = ""
+    private var draggingId: String? = null
+    private val lastTapTimeMs = mutableMapOf<String, Long>()
+    private val downTimeMs = mutableMapOf<String, Long>()
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
     }
-    private val zoomRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(220, 34, 211, 238)
-        strokeWidth = 4f
-        style = Paint.Style.STROKE
-    }
-    private val zoomShadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(95, 6, 12, 22)
-        style = Paint.Style.STROKE
-    }
-    private val crosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(235, 74, 222, 128)
-        strokeWidth = 3f
-    }
-    private val ctrlFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(60, 15, 23, 42)
-        style = Paint.Style.FILL
-    }
-    private val ctrlStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(175, 56, 189, 248)
-        strokeWidth = 2.5f
-        style = Paint.Style.STROKE
-    }
-    private val ctrlTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(225, 241, 245, 249)
-        textSize = 24f
+    private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(210, 210, 228, 240)
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
     }
 
-    fun updateState(newConfig: OverlayHudConfig) {
-        config = newConfig
+    fun updateState(cfg: OverlayHudConfig, sel: BlockSelectionState) {
+        config = cfg
+        selection = sel
+        invalidate()
+    }
+
+    private fun dpF(v: Float): Float = v * resources.displayMetrics.density
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!config.customControlsEnabled) return false
+        val w = width.toFloat().coerceAtLeast(1f)
+        val h = height.toFloat().coerceAtLeast(1f)
+
+        if (config.editLayoutMode) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val hit = findHitControl(event.x, event.y, w, h)
+                    draggingId = hit?.id
+                    invalidate()
+                    return hit != null
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val id = draggingId ?: return false
+                    onMoveControl(id, (event.x / w).coerceIn(0.04f, 0.96f), (event.y / h).coerceIn(0.06f, 0.94f))
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    draggingId = null
+                    invalidate()
+                    return true
+                }
+            }
+            return false
+        }
+
+        if (config.interactiveGestureHud) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val hit = findHitControl(event.x, event.y, w, h) ?: return false
+                    val now = SystemClock.uptimeMillis()
+                    pressedIds.add(hit.id)
+                    downTimeMs[hit.id] = now
+
+                    if (hit.supportsDoubleTap) {
+                        val prev = lastTapTimeMs[hit.id] ?: 0L
+                        if (now - prev in 40..320) {
+                            flightStatusText = when (hit.id) {
+                                "jump" -> "DOUBLE-TAP JUMP: Fly / Ascend HUD Feedback"
+                                "forward" -> "DOUBLE-TAP FWD: Sprint Burst HUD Feedback"
+                                "crouch_sneak" -> "DOUBLE-TAP CROUCH: Descend HUD Feedback"
+                                else -> ""
+                            }
+                            if (hit.id == "forward") sprintLatched = true
+                        }
+                        lastTapTimeMs[hit.id] = now
+                    }
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val now = SystemClock.uptimeMillis()
+                    pressedIds.toList().forEach { id ->
+                        val heldMs = now - (downTimeMs[id] ?: now)
+                        if (id == "crouch_sneak") {
+                            // Single combined Crouch/Sneak: short tap toggles latch; hold >300ms releases on finger up
+                            sneakLatched = if (heldMs < 300L) !sneakLatched else false
+                            flightStatusText = if (sneakLatched) "CROUCH / SNEAK: Latched (Tap)" else "CROUCH / SNEAK: Released"
+                        } else if (id == "sprint" && heldMs < 350L) {
+                            sprintLatched = !sprintLatched
+                            flightStatusText = if (sprintLatched) "SPRINT: Latched" else "SPRINT: Off"
+                        }
+                    }
+                    pressedIds.clear()
+                    invalidate()
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun findHitControl(tx: Float, ty: Float, w: Float, h: Float): ControlElementLayout? {
+        return config.controlElements.asReversed().firstOrNull { el ->
+            if (!el.visible) return@firstOrNull false
+            val cx = el.xFraction * w
+            val cy = el.yFraction * h
+            val r = dpF(el.sizeDp * config.hudScale) * 0.5f
+            hypot(tx - cx, ty - cy) <= r * 1.15f
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -626,69 +749,196 @@ private class OverlayVisualCanvasView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val alphaScale = config.hudOpacity.coerceIn(0.3f, 1f)
 
-        // 1. Toggleable Chunk Borders Visual Guide (16x16 grid overlay)
+        val opacityAlpha = (config.hudOpacity * 255f).roundToInt().coerceIn(45, 255)
+
+        // 1. True Full-Scale Chunk Borders (16x16), Optional 64x64 (4x4 Chunk) Region Grid, & 1x1 Block Grid
+        if (config.showChunkBorders || config.showRegionGrid64 || config.showBlockGrid1x1) {
+            drawAlignedChunkGuides(canvas, w, h, opacityAlpha)
+        }
+
+        // 2. Coordinates & Selection Block Count HUD Strip
+        if (config.showCoordinatesHud) {
+            drawCoordsStrip(canvas, w, opacityAlpha)
+        }
+
+        // 3. Center Crosshair
+        if (config.showCrosshair) {
+            drawCrosshair(canvas, w / 2f, h / 2f, opacityAlpha)
+        }
+
+        // 4. Circular Custom Controls (গোল গোল বাটন)
+        if (config.customControlsEnabled) {
+            drawCircularControls(canvas, w, h)
+        }
+    }
+
+    private fun drawAlignedChunkGuides(canvas: Canvas, w: Float, h: Float, opacityAlpha: Int) {
+        // Properly sized, aligned full-screen guide centered on active 16x16 chunk inside a 4x4 chunk (64x64) region
+        val regionSizePx = min(w * 0.86f, h * 0.86f)
+        val chunkSizePx = regionSizePx / 4f
+        val blockSizePx = chunkSizePx / 16f
+        val left = (w - regionSizePx) / 2f
+        val top = (h - regionSizePx) / 2f
+        val baseStroke = dpF(config.borderThicknessDp)
+
+        val activeChunkLeft = left + chunkSizePx * selection.playerPos.regionLocalChunkX
+        val activeChunkTop = top + chunkSizePx * selection.playerPos.regionLocalChunkZ
+
+        // 1x1 Block grid inside the active 16x16 chunk
+        if (config.showBlockGrid1x1) {
+            strokePaint.color = withAlpha(config.blockGridColorHex, (opacityAlpha * 0.45f).roundToInt())
+            strokePaint.strokeWidth = dpF(0.75f)
+            strokePaint.pathEffect = null
+            for (i in 1 until 16) {
+                val x = activeChunkLeft + i * blockSizePx
+                val y = activeChunkTop + i * blockSizePx
+                canvas.drawLine(x, activeChunkTop, x, activeChunkTop + chunkSizePx, strokePaint)
+                canvas.drawLine(activeChunkLeft, y, activeChunkLeft + chunkSizePx, y, strokePaint)
+            }
+        }
+
+        // True 16x16 Chunk borders across neighboring chunks + vertical column corner ticks (Y -64..319)
         if (config.showChunkBorders) {
-            chunkMajorPaint.alpha = (150 * alphaScale).roundToInt()
-            chunkSubPaint.alpha = (70 * alphaScale).roundToInt()
-            val cols = 16
-            val rows = 8
-            val cellW = w / cols
-            val cellH = h / rows
-            for (i in 1 until cols) {
-                val x = i * cellW
-                canvas.drawLine(x, 0f, x, h, if (i % 4 == 0) chunkMajorPaint else chunkSubPaint)
+            strokePaint.color = withAlpha(config.chunkBorderColorHex, (opacityAlpha * 0.65f).roundToInt())
+            strokePaint.strokeWidth = baseStroke
+            strokePaint.pathEffect = DashPathEffect(floatArrayOf(dpF(6f), dpF(4f)), 0f)
+            for (i in 0..4) {
+                val x = left + i * chunkSizePx
+                val y = top + i * chunkSizePx
+                canvas.drawLine(x, top, x, top + regionSizePx, strokePaint)
+                canvas.drawLine(left, y, left + regionSizePx, y, strokePaint)
             }
-            for (j in 1 until rows) {
-                val y = j * cellH
-                canvas.drawLine(0f, y, w, y, if (j % 4 == 0) chunkMajorPaint else chunkSubPaint)
+            // Active chunk solid highlight
+            strokePaint.pathEffect = null
+            strokePaint.color = withAlpha(config.chunkBorderColorHex, opacityAlpha)
+            strokePaint.strokeWidth = baseStroke * 1.35f
+            canvas.drawRect(
+                activeChunkLeft,
+                activeChunkTop,
+                activeChunkLeft + chunkSizePx,
+                activeChunkTop + chunkSizePx,
+                strokePaint
+            )
+            // Vertical column corner markers (full height Y -64..319 indicator)
+            fillPaint.color = withAlpha(config.chunkBorderColorHex, opacityAlpha)
+            val cornerR = dpF(3.5f)
+            canvas.drawCircle(activeChunkLeft, activeChunkTop, cornerR, fillPaint)
+            canvas.drawCircle(activeChunkLeft + chunkSizePx, activeChunkTop, cornerR, fillPaint)
+            canvas.drawCircle(activeChunkLeft, activeChunkTop + chunkSizePx, cornerR, fillPaint)
+            canvas.drawCircle(activeChunkLeft + chunkSizePx, activeChunkTop + chunkSizePx, cornerR, fillPaint)
+        }
+
+        // Optional 64x64 (4x4 Chunk) Region macro border
+        if (config.showRegionGrid64) {
+            strokePaint.pathEffect = null
+            strokePaint.color = withAlpha(config.regionBorderColorHex, opacityAlpha)
+            strokePaint.strokeWidth = baseStroke * 1.8f
+            canvas.drawRect(left, top, left + regionSizePx, top + regionSizePx, strokePaint)
+        }
+    }
+
+    private fun drawCoordsStrip(canvas: Canvas, w: Float, opacityAlpha: Int) {
+        val p = selection.playerPos
+        val m = if (config.showBlockCountHud && selection.isVisible) selection.measurement else null
+        val label = buildString {
+            append("XYZ ${p.x},${p.y},${p.z} | Ch ${p.chunkX},${p.chunkZ} (${p.localX},${p.localZ}) | Reg ${p.regionX},${p.regionZ}")
+            if (m != null) append(" | Sel ${m.widthX}×${m.lengthZ}×${m.heightY} (${m.totalSelectedBlocks})")
+        }
+        textPaint.textSize = dpF(10f)
+        val tw = textPaint.measureText(label) + dpF(18f)
+        val rect = RectF((w - tw) / 2f, dpF(8f), (w + tw) / 2f, dpF(28f))
+        fillPaint.color = Color.argb((opacityAlpha * 0.78f).roundToInt(), 10, 16, 26)
+        canvas.drawRoundRect(rect, dpF(10f), dpF(10f), fillPaint)
+        textPaint.color = Color.WHITE
+        canvas.drawText(label, w / 2f, dpF(21.5f), textPaint)
+    }
+
+    private fun drawCrosshair(canvas: Canvas, cx: Float, cy: Float, opacityAlpha: Int) {
+        val arm = dpF(config.crosshairSizeDp * 0.5f)
+        val color = withAlpha(config.crosshairColorHex, opacityAlpha)
+        strokePaint.pathEffect = null
+        strokePaint.color = color
+        strokePaint.strokeWidth = dpF(2f)
+        fillPaint.color = color
+
+        when (config.crosshairStyle) {
+            CrosshairStyle.PLUS -> {
+                canvas.drawLine(cx - arm, cy, cx + arm, cy, strokePaint)
+                canvas.drawLine(cx, cy - arm, cx, cy + arm, strokePaint)
             }
-            canvas.drawText("CHUNK BORDER GUIDE (16×16)", 24f, h - 24f, labelPaint)
-        }
-
-        val cx = w / 2f
-        val cy = h / 2f
-
-        // 2. Dynamic Zoom Scope / Reticle HUD
-        if (config.dynamicZoomEnabled) {
-            val baseRadius = min(w, h) * (0.40f / (config.zoomMultiplier * 0.55f)).coerceIn(0.14f, 0.36f)
-            zoomShadePaint.strokeWidth = min(w, h) * 0.16f
-            canvas.drawCircle(cx, cy, baseRadius + zoomShadePaint.strokeWidth * 0.5f, zoomShadePaint)
-            canvas.drawCircle(cx, cy, baseRadius, zoomRingPaint)
-            canvas.drawLine(cx - baseRadius, cy, cx - 18f, cy, zoomRingPaint)
-            canvas.drawLine(cx + 18f, cy, cx + baseRadius, cy, zoomRingPaint)
-            canvas.drawLine(cx, cy - baseRadius, cx, cy - 18f, zoomRingPaint)
-            canvas.drawLine(cx, cy + 18f, cx, cy + baseRadius, zoomRingPaint)
-            labelPaint.textAlign = Paint.Align.CENTER
-            canvas.drawText("OPTICAL ZOOM ${config.zoomMultiplier}×", cx, cy + baseRadius + 36f, labelPaint)
-            labelPaint.textAlign = Paint.Align.LEFT
-        }
-
-        // 3. Center PvP Crosshair
-        if (config.showCrosshair || config.dynamicZoomEnabled) {
-            val len = 14f * config.hudScale
-            canvas.drawLine(cx - len, cy, cx - 4f, cy, crosshairPaint)
-            canvas.drawLine(cx + 4f, cy, cx + len, cy, crosshairPaint)
-            canvas.drawLine(cx, cy - len, cx, cy - 4f, crosshairPaint)
-            canvas.drawLine(cx, cy + 4f, cx, cy + len, crosshairPaint)
-        }
-
-        // 4. Customizable Control Layout Overlay Guides
-        if (config.showControlLayout) {
-            val density = resources.displayMetrics.density
-            ctrlFillPaint.alpha = (75 * alphaScale).roundToInt()
-            ctrlStrokePaint.alpha = (185 * alphaScale).roundToInt()
-            config.controlElements.forEach { el ->
-                val ex = (el.xFraction * w).coerceIn(0f, w)
-                val ey = (el.yFraction * h).coerceIn(0f, h)
-                val radius = (el.sizeDp * density * 0.5f * config.hudScale).coerceAtLeast(24f)
-                canvas.drawCircle(ex, ey, radius, ctrlFillPaint)
-                canvas.drawCircle(ex, ey, radius, ctrlStrokePaint)
-                ctrlTextPaint.textSize = (11f * density * config.hudScale).coerceIn(18f, 38f)
-                val textY = ey - (ctrlTextPaint.descent() + ctrlTextPaint.ascent()) / 2f
-                canvas.drawText(el.label, ex, textY, ctrlTextPaint)
+            CrosshairStyle.DOT -> {
+                canvas.drawCircle(cx, cy, dpF(3f).coerceAtLeast(arm * 0.25f), fillPaint)
+            }
+            CrosshairStyle.CIRCLE -> {
+                canvas.drawCircle(cx, cy, arm * 0.85f, strokePaint)
+                canvas.drawCircle(cx, cy, dpF(1.8f), fillPaint)
+            }
+            CrosshairStyle.PVP_CROSS -> {
+                val gap = arm * 0.35f
+                canvas.drawLine(cx - arm, cy, cx - gap, cy, strokePaint)
+                canvas.drawLine(cx + gap, cy, cx + arm, cy, strokePaint)
+                canvas.drawLine(cx, cy + gap, cx, cy + arm, strokePaint)
+                canvas.drawCircle(cx, cy, dpF(1.6f), fillPaint)
             }
         }
     }
+
+    private fun drawCircularControls(canvas: Canvas, w: Float, h: Float) {
+        if (config.editLayoutMode || (config.interactiveGestureHud && flightStatusText.isNotEmpty())) {
+            val banner = if (config.editLayoutMode) {
+                "EDIT LAYOUT MODE — Drag any circular button to reposition"
+            } else {
+                flightStatusText
+            }
+            textPaint.textSize = dpF(10.5f)
+            val bw = textPaint.measureText(banner) + dpF(22f)
+            val rect = RectF((w - bw) / 2f, dpF(34f), (w + bw) / 2f, dpF(54f))
+            fillPaint.color = Color.argb(215, 16, 28, 42)
+            canvas.drawRoundRect(rect, dpF(10f), dpF(10f), fillPaint)
+            textPaint.color = Color.rgb(0, 230, 118)
+            canvas.drawText(banner, w / 2f, dpF(47.5f), textPaint)
+        }
+
+        config.controlElements.forEach { el ->
+            if (!el.visible) return@forEach
+            val cx = el.xFraction * w
+            val cy = el.yFraction * h
+            val r = dpF(el.sizeDp * config.hudScale) * 0.5f
+            val isPressed = pressedIds.contains(el.id) || draggingId == el.id
+            val isLatched = (el.id == "crouch_sneak" && sneakLatched) || (el.id == "sprint" && sprintLatched)
+            val btnAlpha = (el.opacity * config.hudOpacity * 255f).roundToInt().coerceIn(50, 245)
+
+            fillPaint.color = when {
+                isPressed -> Color.argb(btnAlpha, 0, 230, 118)
+                isLatched -> Color.argb(btnAlpha, 255, 193, 7)
+                config.replaceDefaultButtons -> Color.argb((btnAlpha * 0.82f).roundToInt(), 14, 22, 34)
+                else -> Color.argb((btnAlpha * 0.55f).roundToInt(), 18, 28, 40)
+            }
+            canvas.drawCircle(cx, cy, r, fillPaint)
+
+            strokePaint.pathEffect = null
+            strokePaint.strokeWidth = dpF(if (isPressed || isLatched) 2.5f else 1.5f)
+            strokePaint.color = when {
+                draggingId == el.id -> Color.rgb(179, 136, 255)
+                isLatched -> Color.rgb(255, 224, 130)
+                config.replaceDefaultButtons -> Color.argb(btnAlpha, 0, 230, 118)
+                else -> Color.argb(btnAlpha, 0, 229, 255)
+            }
+            canvas.drawCircle(cx, cy, r, strokePaint)
+
+            textPaint.color = if (isPressed || isLatched) Color.rgb(8, 20, 12) else Color.WHITE
+            textPaint.textSize = (r * 0.42f).coerceIn(dpF(7.5f), dpF(12.5f))
+            val hasSub = el.subLabel.isNotBlank() && r >= dpF(19f)
+            canvas.drawText(el.label, cx, cy + if (hasSub) -dpF(1f) else textPaint.textSize * 0.35f, textPaint)
+            if (hasSub) {
+                subTextPaint.color = if (isPressed || isLatched) Color.rgb(12, 34, 18) else Color.argb(215, 200, 225, 240)
+                subTextPaint.textSize = (r * 0.30f).coerceIn(dpF(6.5f), dpF(9.5f))
+                canvas.drawText(el.subLabel, cx, cy + subTextPaint.textSize + dpF(2.5f), subTextPaint)
+            }
+        }
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 }

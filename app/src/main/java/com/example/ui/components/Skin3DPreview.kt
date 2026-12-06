@@ -8,6 +8,8 @@ import android.opengl.GLUtils
 import android.opengl.Matrix
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -15,9 +17,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -46,54 +50,72 @@ fun Skin3DPreview(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val glView = remember {
-        SkinGlSurfaceView(context, initialYaw)
-    }
-    var lastPixelsRef by remember { mutableStateOf<IntArray?>(null) }
+    var surfaceReady by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pixels, modelType, showOverlay, autoAnimate) {
-        val pixelsChanged = lastPixelsRef !== pixels
-        if (pixelsChanged) {
-            lastPixelsRef = pixels
-            val copy = pixels.copyOf()
-            glView.queueEvent {
-                glView.renderer.updateState(copy, modelType, showOverlay, autoAnimate)
-            }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(150L)
+        surfaceReady = true
+    }
+
+    Box(modifier = modifier) {
+        if (!surfaceReady) {
+            SkinFrontThumbnail(
+                pixels = pixels,
+                modelType = modelType,
+                modifier = Modifier.fillMaxSize()
+            )
         } else {
-            glView.queueEvent {
-                glView.renderer.updateFlags(modelType, showOverlay, autoAnimate)
+            val glView = remember {
+                SkinGlSurfaceView(context, initialYaw)
             }
-        }
-        val targetMode = if (autoAnimate) {
-            GLSurfaceView.RENDERMODE_CONTINUOUSLY
-        } else {
-            GLSurfaceView.RENDERMODE_WHEN_DIRTY
-        }
-        if (glView.renderMode != targetMode) {
-            glView.renderMode = targetMode
-        }
-        glView.requestRender()
-    }
+            var lastPixelsRef by remember { mutableStateOf<IntArray?>(null) }
 
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> glView.onResume()
-                Lifecycle.Event.ON_PAUSE -> glView.onPause()
-                else -> Unit
+            LaunchedEffect(pixels, modelType, showOverlay, autoAnimate) {
+                val pixelsChanged = lastPixelsRef !== pixels
+                if (pixelsChanged) {
+                    lastPixelsRef = pixels
+                    val copy = pixels.copyOf()
+                    glView.queueEvent {
+                        glView.renderer.updateState(copy, modelType, showOverlay, autoAnimate)
+                    }
+                } else {
+                    glView.queueEvent {
+                        glView.renderer.updateFlags(modelType, showOverlay, autoAnimate)
+                    }
+                }
+                val targetMode = if (autoAnimate) {
+                    GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                } else {
+                    GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                }
+                if (glView.renderMode != targetMode) {
+                    glView.renderMode = targetMode
+                }
+                glView.requestRender()
             }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            glView.onPause()
+
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> glView.onResume()
+                        Lifecycle.Event.ON_PAUSE -> glView.onPause()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    glView.onPause()
+                }
+            }
+
+            AndroidView(
+                factory = { glView },
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
-
-    AndroidView(
-        factory = { glView },
-        modifier = modifier
-    )
 }
 
 private class SkinGlSurfaceView(context: Context, initialYaw: Float) : GLSurfaceView(context) {
@@ -115,6 +137,7 @@ private class SkinGlSurfaceView(context: Context, initialYaw: Float) : GLSurface
     init {
         setEGLContextClientVersion(2)
         setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+        preserveEGLContextOnPause = true
         holder.setFormat(PixelFormat.TRANSLUCENT)
         setZOrderMediaOverlay(true)
         setRenderer(renderer)
