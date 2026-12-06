@@ -22,6 +22,13 @@ import com.example.domain.skin.SkinUvMap
 private val frontThumbnailCache = LruCache<Long, ImageBitmap>(128)
 private val headAvatarCache = LruCache<Long, ImageBitmap>(48)
 
+fun trimThumbnailCaches(): Int {
+    val evicted = frontThumbnailCache.size() + headAvatarCache.size()
+    frontThumbnailCache.evictAll()
+    headAvatarCache.evictAll()
+    return evicted
+}
+
 @Composable
 fun SkinFrontThumbnail(
     pixels: IntArray,

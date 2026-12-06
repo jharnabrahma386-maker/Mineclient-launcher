@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.InstalledMinecraftInfo
@@ -13,29 +14,37 @@ import com.example.data.MinecraftIntegrationManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
 import com.example.data.StorageStats
+import com.example.data.SystemTelemetryManager
 import com.example.data.UserSettings
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.BodyPart
+import com.example.domain.model.ControlLayoutPreset
 import com.example.domain.model.CubeFace
 import com.example.domain.model.EditorTool
 import com.example.domain.model.ExportedPackFile
 import com.example.domain.model.LibrarySkinItem
 import com.example.domain.model.MinecraftVersionInfo
+import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.PerformanceProfile
 import com.example.domain.model.SavedSkin
 import com.example.domain.model.SkinCategory
 import com.example.domain.model.SkinLayer
 import com.example.domain.model.SkinModelType
 import com.example.domain.model.SkinSource
+import com.example.domain.model.SystemTelemetrySnapshot
 import com.example.domain.model.ThemeMode
-import com.example.domain.skin.DefaultCharacterModel
-import com.example.domain.skin.DefaultCharacterModels
+import com.example.domain.skin.CharacterBuildConfig
+import com.example.domain.skin.CharacterCustomizationEngine
 import com.example.domain.skin.SkinPixelUtils
 import com.example.domain.skin.SkinPresets
 import com.example.domain.skin.SkinUvMap
 import com.example.domain.skin.UnlimitedSkinGenerator
 import com.example.domain.skin.WardrobeItem
+import com.example.overlay.OverlayHudService
+import com.example.overlay.OverlayStateBus
+import com.example.ui.components.trimThumbnailCaches
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,15 +53,18 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.net.URLEncoder
 
 data class EditorUiState(
     val editingSkinId: String? = null,
-    val skinName: String = "Ari Custom Skin",
-    val selectedCharacterModelId: String? = "char_ari",
+    val skinName: String = "Custom Character",
+    val isDynamicBuilderMode: Boolean = true,
+    val buildConfig: CharacterBuildConfig = CharacterBuildConfig(),
     val modelType: SkinModelType = SkinModelType.CLASSIC,
-    val pixels: IntArray = DefaultCharacterModels.all.first().buildPixels(),
+    val pixels: IntArray = CharacterCustomizationEngine.buildPixels(CharacterBuildConfig()),
     val selectedPart: BodyPart = BodyPart.HEAD,
     val selectedFace: CubeFace = CubeFace.FRONT,
     val selectedLayer: SkinLayer = SkinLayer.BASE,
@@ -70,6 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val skinRepo = SkinRepository(application)
     private val settingsRepo = SettingsRepository(application)
     private val mcManager = MinecraftIntegrationManager(application)
+    private val telemetryManager = SystemTelemetryManager(application)
 
     val settings: StateFlow<UserSettings> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
@@ -98,6 +111,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _importDialogResult = MutableStateFlow<McPackExportResult?>(null)
     val importDialogResult: StateFlow<McPackExportResult?> = _importDialogResult.asStateFlow()
 
+    private val _isWebImporting = MutableStateFlow(false)
+    val isWebImporting: StateFlow<Boolean> = _isWebImporting.asStateFlow()
+
+    private val _hasOverlayPermission = MutableStateFlow(Settings.canDrawOverlays(application))
+    val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
+
+    val isOverlayRunning: StateFlow<Boolean> = OverlayStateBus.isRunning
+
+    private val _telemetry = MutableStateFlow(SystemTelemetrySnapshot())
+    val telemetry: StateFlow<SystemTelemetrySnapshot> = _telemetry.asStateFlow()
+
+    @Volatile
+    private var deviceMaxHz: Int = 60
+
+    @Volatile
+    private var inAppMeasuredFps: Int = 60
+
     var pendingSafPixels: IntArray? = null
     var pendingSafFile: File? = null
 
@@ -108,10 +138,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recreateRequested = _recreateRequested.asSharedFlow()
 
     val supportedVersions: List<MinecraftVersionInfo> = SkinPresets.supportedMinecraftVersions
-    val defaultCharacterModels: List<DefaultCharacterModel> = DefaultCharacterModels.all
-    val characterModelPreviews: Map<String, IntArray> = defaultCharacterModels.associate {
-        it.id to it.buildPixels()
-    }
 
     private val _librarySkins = MutableStateFlow<List<LibrarySkinItem>>(SkinPresets.libraryCatalog)
     val librarySkins: StateFlow<List<LibrarySkinItem>> = _librarySkins.asStateFlow()
@@ -119,11 +145,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _libraryPixelPreviewCache = MutableStateFlow<Map<String, IntArray>>(emptyMap())
     val libraryPixelPreviewCache: StateFlow<Map<String, IntArray>> = _libraryPixelPreviewCache.asStateFlow()
 
+    private val defaultFallbackPixels: IntArray =
+        CharacterCustomizationEngine.buildPixels(CharacterBuildConfig())
+
     private var generatedCounter = 1
+    private var lastAutoTrimMs = 0L
 
     init {
         loadInitialLibraryPreviews()
         refreshAll()
+        observeOverlayConfigSync()
+        startTelemetryLoop()
+    }
+
+    fun updateDeviceDisplayMetrics(maxHz: Int, measuredFps: Int? = null) {
+        deviceMaxHz = maxHz.coerceAtLeast(60)
+        if (measuredFps != null) {
+            inAppMeasuredFps = measuredFps.coerceIn(1, 360)
+        }
+    }
+
+    fun refreshOverlayPermission() {
+        _hasOverlayPermission.value = Settings.canDrawOverlays(getApplication())
+    }
+
+    private fun observeOverlayConfigSync() {
+        viewModelScope.launch {
+            settings.collect { s ->
+                OverlayStateBus.updateConfig(s.overlayConfig)
+            }
+        }
+        viewModelScope.launch {
+            OverlayStateBus.config.collect { busConfig ->
+                if (busConfig != settings.value.overlayConfig) {
+                    settingsRepo.saveOverlayConfig(busConfig)
+                }
+            }
+        }
+    }
+
+    private fun startTelemetryLoop() {
+        viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                val cfg = settings.value.overlayConfig
+                val snap = if (OverlayStateBus.isRunning.value && OverlayStateBus.telemetry.value.totalRamMb > 0L) {
+                    OverlayStateBus.telemetry.value
+                } else {
+                    telemetryManager.captureSnapshot(
+                        measuredFps = inAppMeasuredFps,
+                        displayMaxHz = deviceMaxHz,
+                        thermalGuardEnabled = cfg.thermalGuardEnabled
+                    )
+                }
+                _telemetry.value = snap
+
+                // Automatic memory trim under low-RAM or thermal throttling
+                val now = System.currentTimeMillis()
+                if (cfg.memoryAutoTrimEnabled && (snap.isLowMemory || snap.thermalThrottleEngaged) && now - lastAutoTrimMs > 15_000L) {
+                    lastAutoTrimMs = now
+                    trimThumbnailCaches()
+                }
+                delay(1500L)
+            }
+        }
     }
 
     private fun loadInitialLibraryPreviews() {
@@ -171,6 +255,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAll() {
         viewModelScope.launch {
+            refreshOverlayPermission()
             val info = mcManager.getInstalledMinecraftInfo()
             _installedMinecraftInfo.value = info
             _isMinecraftInstalled.value = info.isAnyInstalled
@@ -200,11 +285,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPerformanceProfile(profile: PerformanceProfile) {
         viewModelScope.launch {
             settingsRepo.setPerformanceProfile(profile)
-            emitMessage("Studio Mode: ${profile.label}")
+            emitMessage("Performance Profile: ${profile.label}")
         }
     }
 
-    private val defaultFallbackPixels: IntArray = DefaultCharacterModels.all.first().buildPixels()
+    fun updateOverlayConfig(transform: (OverlayHudConfig) -> OverlayHudConfig) {
+        val next = transform(settings.value.overlayConfig)
+        OverlayStateBus.updateConfig(next)
+        viewModelScope.launch {
+            settingsRepo.saveOverlayConfig(next)
+        }
+    }
+
+    fun applyControlPreset(preset: ControlLayoutPreset) {
+        updateOverlayConfig {
+            it.copy(
+                controlPreset = preset,
+                controlElements = OverlayHudConfig.defaultControlsForPreset(preset)
+            )
+        }
+        emitMessage("Applied control layout: ${preset.label}")
+    }
+
+    fun moveControlElement(elementId: String, xFraction: Float, yFraction: Float) {
+        updateOverlayConfig { cfg ->
+            cfg.copy(
+                controlElements = cfg.controlElements.map { el ->
+                    if (el.id == elementId) {
+                        el.copy(
+                            xFraction = xFraction.coerceIn(0.06f, 0.94f),
+                            yFraction = yFraction.coerceIn(0.10f, 0.90f)
+                        )
+                    } else el
+                }
+            )
+        }
+    }
+
+    fun resizeControlElement(elementId: String, sizeDp: Float) {
+        updateOverlayConfig { cfg ->
+            cfg.copy(
+                controlElements = cfg.controlElements.map { el ->
+                    if (el.id == elementId) el.copy(sizeDp = sizeDp.coerceIn(34f, 112f)) else el
+                }
+            )
+        }
+    }
+
+    fun startFloatingOverlay(): Boolean {
+        refreshOverlayPermission()
+        val app = getApplication<Application>()
+        if (!_hasOverlayPermission.value) {
+            emitMessage("Grant 'Display over other apps' permission to enable the floating HUD.")
+            return false
+        }
+        OverlayStateBus.updateConfig(settings.value.overlayConfig)
+        val started = OverlayHudService.start(app)
+        if (started) {
+            emitMessage("Floating HUD overlay active! Tap the 'BC' pill over Minecraft.")
+        } else {
+            emitMessage("Unable to start floating overlay on this device.")
+        }
+        return started
+    }
+
+    fun stopFloatingOverlay() {
+        OverlayHudService.stop(getApplication())
+        emitMessage("Floating HUD overlay stopped.")
+    }
+
+    fun optimizeMemoryNow() {
+        viewModelScope.launch(Dispatchers.Default) {
+            val evicted = trimThumbnailCaches()
+            val snap = telemetryManager.captureSnapshot(
+                measuredFps = inAppMeasuredFps,
+                displayMaxHz = deviceMaxHz,
+                thermalGuardEnabled = settings.value.overlayConfig.thermalGuardEnabled
+            )
+            _telemetry.value = snap
+            emitMessage("Cleared $evicted cached thumbnails • ${snap.availableRamMb} MB RAM free")
+        }
+    }
 
     fun getActiveSkin(activeId: String?): Pair<SavedSkin?, IntArray> {
         val skins = _savedSkins.value
@@ -221,6 +382,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun launchMinecraft() {
+        refreshOverlayPermission()
+        val cfg = settings.value.overlayConfig
+        if (cfg.autoStartOnLaunch && _hasOverlayPermission.value && !OverlayStateBus.isRunning.value) {
+            OverlayStateBus.updateConfig(cfg)
+            OverlayHudService.start(getApplication())
+        }
+
         val info = mcManager.getInstalledMinecraftInfo()
         _installedMinecraftInfo.value = info
         _isMinecraftInstalled.value = info.isAnyInstalled
@@ -234,10 +402,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     info.officialVersionName ?: "Official"
                 }
                 val currentSettings = settings.value
+                val overlayTag = if (OverlayStateBus.isRunning.value) " + HUD Overlay" else ""
                 val msg = if (currentSettings.isProfileConnected) {
-                    "Launching Minecraft ($installedVer) as ${currentSettings.gamerTag.ifBlank { currentSettings.gamerEmail }}..."
+                    "Launching Minecraft ($installedVer$overlayTag) as ${currentSettings.gamerTag.ifBlank { currentSettings.gamerEmail }}..."
                 } else {
-                    "Launching Minecraft ($installedVer)..."
+                    "Launching Minecraft ($installedVer$overlayTag)..."
                 }
                 emitMessage(msg)
             }
@@ -256,6 +425,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openMinecraftMarketplace() {
+        when (val res = mcManager.openMinecraftMarketplace()) {
+            is LaunchResult.Launched -> emitMessage("Opening Minecraft Marketplace...")
+            LaunchResult.OpenedPlayStore -> emitMessage("Opening Minecraft Marketplace web catalog...")
+            is LaunchResult.Error -> emitMessage(res.message)
+        }
+    }
+
+    fun openExternalSkinRepo(url: String, label: String) {
+        when (val res = mcManager.openExternalUrl(url)) {
+            is LaunchResult.Error -> emitMessage(res.message)
+            else -> emitMessage("Opening $label in browser...")
+        }
+    }
+
     fun isValidEmail(email: String): Boolean {
         val clean = email.trim()
         return clean.isNotEmpty() && Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(clean)
@@ -263,12 +447,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveGamerProfile(email: String, gamertag: String, launchAfterSave: Boolean = false) {
         if (!isValidEmail(email)) {
-            emitMessage("Please enter a valid Microsoft/Minecraft email address.")
+            emitMessage("Please enter a valid Google / Microsoft email address.")
             return
         }
         viewModelScope.launch {
             settingsRepo.saveGamerProfile(email, gamertag)
-            emitMessage("Profile linked: ${email.trim()}")
+            emitMessage("Profile saved: ${email.trim()}")
             if (launchAfterSave) {
                 launchMinecraft()
             }
@@ -290,37 +474,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startNewBlankSkin(modelType: SkinModelType = SkinModelType.CLASSIC) {
+    fun startNewDynamicCharacter() {
+        val cfg = CharacterBuildConfig()
         _editorState.value = EditorUiState(
             editingSkinId = null,
-            skinName = "Custom Skin ${(_savedSkins.value.size + 1)}",
-            modelType = modelType,
-            pixels = SkinPresets.generateDefaultAdventurerPixels(modelType)
+            skinName = "Custom Character ${(_savedSkins.value.size + 1)}",
+            isDynamicBuilderMode = true,
+            buildConfig = cfg,
+            modelType = cfg.bodyStructure.modelType,
+            pixels = CharacterCustomizationEngine.buildPixels(cfg)
         )
     }
 
-    fun randomizeSkinInEditor() {
+    fun setEditorDynamicMode(isDynamic: Boolean) {
+        _editorState.update { it.copy(isDynamicBuilderMode = isDynamic) }
+    }
+
+    fun updateCharacterBuild(transform: (CharacterBuildConfig) -> CharacterBuildConfig) {
         _editorState.update { state ->
+            val nextCfg = transform(state.buildConfig)
             val stack = (state.undoStack + listOf(state.pixels.copyOf())).takeLast(40)
-            val randomModel = if ((0..1).random() == 0) SkinModelType.CLASSIC else SkinModelType.SLIM
             state.copy(
-                modelType = randomModel,
-                pixels = SkinPresets.generateRandomStylishSkin(randomModel),
+                buildConfig = nextCfg,
+                modelType = nextCfg.bodyStructure.modelType,
+                pixels = CharacterCustomizationEngine.buildPixels(nextCfg),
                 undoStack = stack,
                 redoStack = emptyList(),
                 hasUnsavedChanges = true
             )
         }
-        emitMessage("Generated a random stylish skin!")
+    }
+
+    fun randomizeCharacterBuild() {
+        _editorState.update { state ->
+            val nextCfg = CharacterCustomizationEngine.randomize()
+            val stack = (state.undoStack + listOf(state.pixels.copyOf())).takeLast(40)
+            state.copy(
+                buildConfig = nextCfg,
+                modelType = nextCfg.bodyStructure.modelType,
+                pixels = CharacterCustomizationEngine.buildPixels(nextCfg),
+                undoStack = stack,
+                redoStack = emptyList(),
+                hasUnsavedChanges = true
+            )
+        }
+        emitMessage("Randomized character model, hair & outfit!")
     }
 
     fun openRandomSkinInEditor() {
-        val randomModel = if ((0..1).random() == 0) SkinModelType.CLASSIC else SkinModelType.SLIM
+        val nextCfg = CharacterCustomizationEngine.randomize()
         _editorState.value = EditorUiState(
             editingSkinId = null,
-            skinName = "Mystery Remix ${(100..999).random()}",
-            modelType = randomModel,
-            pixels = SkinPresets.generateRandomStylishSkin(randomModel),
+            skinName = "Remix ${(100..999).random()}",
+            isDynamicBuilderMode = true,
+            buildConfig = nextCfg,
+            modelType = nextCfg.bodyStructure.modelType,
+            pixels = CharacterCustomizationEngine.buildPixels(nextCfg),
             hasUnsavedChanges = true
         )
     }
@@ -329,7 +538,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _editorState.update { state ->
             val stack = (state.undoStack + listOf(state.pixels.copyOf())).takeLast(40)
             state.copy(
+                isDynamicBuilderMode = false,
                 pixels = SkinPixelUtils.createBlankPixels(),
+                modelType = modelType,
                 undoStack = stack,
                 redoStack = emptyList(),
                 hasUnsavedChanges = true
@@ -339,10 +550,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openSkinInEditor(skin: SavedSkin) {
         val pixels = _skinPixelCache.value[skin.id]?.copyOf()
-            ?: SkinPresets.generateDefaultAdventurerPixels(skin.modelType)
+            ?: CharacterCustomizationEngine.buildPixels(CharacterBuildConfig())
         _editorState.value = EditorUiState(
             editingSkinId = skin.id,
             skinName = skin.name,
+            isDynamicBuilderMode = false,
             modelType = skin.modelType,
             pixels = pixels
         )
@@ -354,6 +566,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _editorState.value = EditorUiState(
             editingSkinId = null,
             skinName = "${item.name} Remix",
+            isDynamicBuilderMode = false,
             modelType = item.modelType,
             pixels = pixels,
             hasUnsavedChanges = true
@@ -366,28 +579,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateEditorModel(modelType: SkinModelType) {
         _editorState.update { it.copy(modelType = modelType, hasUnsavedChanges = true) }
-    }
-
-    fun applyCharacterModel(character: DefaultCharacterModel) {
-        val pixels = (characterModelPreviews[character.id] ?: character.buildPixels()).copyOf()
-        _editorState.update { state ->
-            val stack = (state.undoStack + listOf(state.pixels.copyOf())).takeLast(40)
-            val updatedName = if (state.editingSkinId == null && !state.hasUnsavedChanges) {
-                "${character.name} Custom"
-            } else {
-                state.skinName
-            }
-            state.copy(
-                skinName = updatedName,
-                selectedCharacterModelId = character.id,
-                modelType = character.modelType,
-                pixels = pixels,
-                undoStack = stack,
-                redoStack = emptyList(),
-                hasUnsavedChanges = true
-            )
-        }
-        emitMessage("Loaded ${character.name} model (${character.roleTag})")
     }
 
     fun selectEditorPart(part: BodyPart) {
@@ -581,6 +772,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     emitMessage(err.localizedMessage ?: "Failed to import PNG skin.")
                 }
         }
+    }
+
+    fun importSkinFromWebUrl(
+        url: String,
+        customName: String,
+        modelType: SkinModelType,
+        onImportedOpenEditor: ((SavedSkin) -> Unit)? = null
+    ) {
+        if (_isWebImporting.value) return
+        viewModelScope.launch {
+            _isWebImporting.value = true
+            skinRepo.importSkinFromUrl(url, customName, modelType)
+                .onSuccess { saved ->
+                    settingsRepo.setActiveSkinId(saved.id)
+                    val px = skinRepo.loadSkinPixels(saved.fileName)
+                    _skinPixelCache.update { it + (saved.id to px) }
+                    refreshAll()
+                    emitMessage("Imported web skin '${saved.name}'!")
+                    onImportedOpenEditor?.invoke(saved)
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Unable to download skin from URL.")
+                }
+            _isWebImporting.value = false
+        }
+    }
+
+    fun importSkinByUsername(
+        username: String,
+        modelType: SkinModelType,
+        onImportedOpenEditor: ((SavedSkin) -> Unit)? = null
+    ) {
+        val clean = username.trim()
+        if (!Regex("^[A-Za-z0-9_]{2,16}$").matches(clean)) {
+            emitMessage("Enter a valid Minecraft username (2–16 letters, numbers, or _).")
+            return
+        }
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        val url = "https://minotar.net/skin/$encoded"
+        importSkinFromWebUrl(url, clean, modelType, onImportedOpenEditor)
     }
 
     fun renameSavedSkin(skinId: String, newName: String) {

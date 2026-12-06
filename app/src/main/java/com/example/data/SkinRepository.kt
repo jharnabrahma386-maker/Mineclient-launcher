@@ -15,8 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 data class StorageStats(
@@ -213,6 +216,79 @@ class SkinRepository(private val context: Context) {
                 )
             }
         }
+
+    suspend fun importSkinFromUrl(
+        rawUrl: String,
+        customName: String = "",
+        modelType: SkinModelType = SkinModelType.CLASSIC
+    ): Result<SavedSkin> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmed = rawUrl.trim()
+            require(trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+                "URL must start with https:// or http://"
+            }
+            val parsed = URL(trimmed)
+            val connection = (parsed.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "BlockCraftClient-Android/1.0")
+            }
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    error("Server returned HTTP $code. Check that the link points directly to a PNG skin file.")
+                }
+                val maxBytes = 5 * 1024 * 1024
+                val buffer = ByteArray(8192)
+                val baos = ByteArrayOutputStream()
+                connection.inputStream.use { input ->
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) error("File exceeds 5 MB skin limit.")
+                        baos.write(buffer, 0, read)
+                    }
+                }
+                val bytes = baos.toByteArray()
+                val opts = BitmapFactory.Options().apply { inScaled = false }
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ?: error("Downloaded file is not a valid image. Use a direct PNG skin URL.")
+                val validDimensions = (decoded.width == 64 && decoded.height == 64) ||
+                    (decoded.width == 64 && decoded.height == 32) ||
+                    (decoded.width == 128 && decoded.height == 128)
+                if (!validDimensions) {
+                    val w = decoded.width
+                    val h = decoded.height
+                    decoded.recycle()
+                    error("Invalid skin size (${w}x${h}). Must be 64x64, 64x32, or 128x128 PNG.")
+                }
+                val pixels = SkinPixelUtils.bitmapToPixels(decoded)
+                decoded.recycle()
+                val derivedName = customName.trim().ifEmpty {
+                    parsed.path.substringAfterLast('/')
+                        .substringBeforeLast('.')
+                        .replace(Regex("[^A-Za-z0-9 _-]"), " ")
+                        .trim()
+                        .take(26)
+                        .ifEmpty { "Web Skin ${System.currentTimeMillis() % 10000}" }
+                }
+                saveSkin(
+                    existingId = null,
+                    name = derivedName,
+                    pixels = pixels,
+                    modelType = modelType,
+                    source = SkinSource.DOWNLOADED,
+                    category = SkinCategory.CUSTOM
+                )
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
 
     suspend fun listExportedFiles(): List<ExportedPackFile> = withContext(Dispatchers.IO) {
         exportsDir.listFiles()

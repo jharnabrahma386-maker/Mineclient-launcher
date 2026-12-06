@@ -24,18 +24,22 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.LibrarySkinItem
 import com.example.domain.model.SkinCategory
+import com.example.domain.model.SkinModelType
 import com.example.domain.skin.SkinPixelUtils
 import com.example.ui.components.Skin3DPreview
 import com.example.ui.components.SkinFrontThumbnail
@@ -77,7 +82,12 @@ import com.example.ui.theme.VioletAccent
 fun SkinLibraryScreen(
     skins: List<LibrarySkinItem>,
     pixelPreviews: Map<String, IntArray>,
+    isWebImporting: Boolean,
     onImportPngFromPhone: () -> Unit,
+    onImportFromWebUrl: (String, String, SkinModelType) -> Unit,
+    onImportByUsername: (String, SkinModelType) -> Unit,
+    onOpenExternalRepo: (String, String) -> Unit,
+    onOpenMarketplace: () -> Unit,
     onSurpriseRandomSkin: () -> Unit,
     onGenerateMoreSkins: (SkinCategory) -> Unit,
     onDownloadSkin: (LibrarySkinItem, Boolean) -> Unit,
@@ -87,6 +97,7 @@ fun SkinLibraryScreen(
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(SkinCategory.ALL) }
     var inspectedSkin by remember { mutableStateOf<LibrarySkinItem?>(null) }
+    var showWebImportDialog by remember { mutableStateOf(false) }
 
     val browseCategories = remember {
         listOf(
@@ -140,30 +151,39 @@ fun SkinLibraryScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
+                        onClick = { showWebImportDialog = true },
+                        border = BorderStroke(1.dp, CyanAccent),
+                        modifier = Modifier.testTag("library_web_import_button")
+                    ) {
+                        Icon(Icons.Filled.CloudDownload, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Web / User", color = CyanAccent, style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenMarketplace,
+                        border = BorderStroke(1.dp, GoldAccent),
+                        modifier = Modifier.testTag("library_marketplace_button")
+                    ) {
+                        Icon(Icons.Filled.Storefront, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Marketplace", color = GoldAccent, style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
                         onClick = { onGenerateMoreSkins(selectedCategory) },
                         border = BorderStroke(1.dp, VioletAccent),
                         modifier = Modifier.testTag("library_unlimited_gen_button")
                     ) {
-                        Icon(
-                            Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = VioletAccent,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = VioletAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("+12 Skins", color = VioletAccent)
+                        Text("+12", color = VioletAccent, style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
                         onClick = onImportPngFromPhone,
                         modifier = Modifier.testTag("import_png_button")
                     ) {
-                        Icon(
-                            Icons.Filled.UploadFile,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("PNG")
+                        Text("PNG", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -411,6 +431,138 @@ fun SkinLibraryScreen(
                 TextButton(onClick = { inspectedSkin = null }) {
                     Text("Close")
                 }
+            }
+        )
+    }
+
+    if (showWebImportDialog) {
+        var urlInput by remember { mutableStateOf("") }
+        var nameInput by remember { mutableStateOf("") }
+        var usernameInput by remember { mutableStateOf("") }
+        var selectedModel by remember { mutableStateOf(SkinModelType.CLASSIC) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isWebImporting) showWebImportDialog = false },
+            title = { Text("Import from Web Repository", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Download any 64×64, 64×32, or 128×128 PNG skin directly from NameMC, The Skindex, Planet Minecraft, GitHub, or by Minecraft username.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedModel == SkinModelType.CLASSIC,
+                            onClick = { selectedModel = SkinModelType.CLASSIC },
+                            label = { Text("Wide 4px", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        FilterChip(
+                            selected = selectedModel == SkinModelType.SLIM,
+                            onClick = { selectedModel = SkinModelType.SLIM },
+                            label = { Text("Slim 3px", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = usernameInput,
+                            onValueChange = { usernameInput = it },
+                            label = { Text("Username Lookup (Minotar)") },
+                            placeholder = { Text("e.g. Notch") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("web_import_username_input")
+                        )
+                        Button(
+                            enabled = !isWebImporting && usernameInput.isNotBlank(),
+                            onClick = {
+                                onImportByUsername(usernameInput, selectedModel)
+                                showWebImportDialog = false
+                            },
+                            modifier = Modifier.testTag("web_import_username_button")
+                        ) {
+                            Text("Fetch")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("Direct PNG Skin URL (https://...)") },
+                        placeholder = { Text("https://example.com/skin.png") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("web_import_url_input")
+                    )
+
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("Custom Skin Name (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("Browse External Repositories:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { onOpenExternalRepo("https://www.minecraftskins.com/", "The Skindex") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Skindex", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenExternalRepo("https://namemc.com/minecraft-skins", "NameMC") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("NameMC", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenExternalRepo("https://www.planetminecraft.com/skins/", "Planet MC") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("PlanetMC", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+
+                    if (isWebImporting) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Downloading skin PNG…", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isWebImporting && urlInput.trim().startsWith("http"),
+                    onClick = {
+                        onImportFromWebUrl(urlInput, nameInput, selectedModel)
+                        showWebImportDialog = false
+                    },
+                    modifier = Modifier.testTag("web_import_url_confirm_button")
+                ) {
+                    Text("Import URL")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isWebImporting,
+                    onClick = { showWebImportDialog = false }
+                ) { Text("Close") }
             }
         )
     }

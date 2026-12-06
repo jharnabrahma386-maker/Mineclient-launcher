@@ -7,18 +7,26 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.MinecraftIntegrationManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
+import com.example.domain.model.ControlElementLayout
+import com.example.domain.model.ControlLayoutPreset
 import com.example.domain.model.MinecraftVersionTrack
+import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.SavedSkin
 import com.example.domain.model.SkinCategory
 import com.example.domain.model.SkinModelType
 import com.example.domain.model.SkinSource
-import com.example.domain.skin.DefaultCharacterModels
+import com.example.domain.skin.BodyStructure
+import com.example.domain.skin.CharacterBuildConfig
+import com.example.domain.skin.CharacterCustomizationEngine
+import com.example.domain.skin.ClothingTopStyle
+import com.example.domain.skin.HairStyle
 import com.example.domain.skin.SkinPixelUtils
 import com.example.domain.skin.SkinPresets
 import com.example.domain.skin.UnlimitedSkinGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -145,13 +153,56 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun defaultCharacterModels_includeModernCastAndExcludeSteveAlex() {
-        val names = DefaultCharacterModels.all.map { it.name }.toSet()
-        assertTrue(names.containsAll(listOf("Ari", "Eve", "Juri", "Noor", "Sunny", "Kai", "Makena", "Zuri")))
-        assertTrue(!names.contains("Steve") && !names.contains("Alex"))
-        DefaultCharacterModels.all.forEach { character ->
-            assertEquals(SkinPixelUtils.PIXEL_COUNT, character.buildPixels().size)
+    fun characterCustomizationEngine_supportsAllBodyStructuresAndIndependentEdits() {
+        val baseConfig = CharacterBuildConfig()
+        val basePixels = CharacterCustomizationEngine.buildPixels(baseConfig)
+        assertEquals(SkinPixelUtils.PIXEL_COUNT, basePixels.size)
+
+        BodyStructure.entries.forEach { structure ->
+            val px = CharacterCustomizationEngine.buildPixels(baseConfig.copy(bodyStructure = structure))
+            assertEquals("Expected 4096 pixels for $structure", SkinPixelUtils.PIXEL_COUNT, px.size)
         }
+
+        val differentHair = CharacterCustomizationEngine.buildPixels(
+            baseConfig.copy(hairStyle = HairStyle.FLOWING_LONG)
+        )
+        assertFalse("Changing hairStyle should modify pixels", basePixels.contentEquals(differentHair))
+
+        val differentTop = CharacterCustomizationEngine.buildPixels(
+            baseConfig.copy(topStyle = ClothingTopStyle.ROYAL_COAT)
+        )
+        assertFalse("Changing topStyle should modify pixels", basePixels.contentEquals(differentTop))
+    }
+
+    @Test
+    fun settingsRepository_persistsOverlayHudConfigAndControlLayouts() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository(context)
+        val customControls = listOf(
+            ControlElementLayout("dpad", "MOVE", 0.18f, 0.68f, 80f),
+            ControlElementLayout("jump", "CRIT", 0.82f, 0.72f, 60f)
+        )
+        val config = OverlayHudConfig(
+            targetFps = 240,
+            showChunkBorders = true,
+            dynamicZoomEnabled = true,
+            zoomMultiplier = 3.5f,
+            thermalGuardEnabled = true,
+            controlPreset = ControlLayoutPreset.PRO_PVP,
+            controlElements = customControls
+        )
+
+        repo.saveOverlayConfig(config)
+        val loaded = repo.settingsFlow.first().overlayConfig
+        assertEquals(240, loaded.targetFps)
+        assertTrue(loaded.showChunkBorders)
+        assertTrue(loaded.dynamicZoomEnabled)
+        assertEquals(3.5f, loaded.zoomMultiplier, 0.01f)
+        assertTrue(loaded.thermalGuardEnabled)
+        assertEquals(ControlLayoutPreset.PRO_PVP, loaded.controlPreset)
+        assertEquals(2, loaded.controlElements.size)
+        assertEquals("dpad", loaded.controlElements[0].id)
+        assertEquals(0.18f, loaded.controlElements[0].xFraction, 0.001f)
     }
 
     @Test

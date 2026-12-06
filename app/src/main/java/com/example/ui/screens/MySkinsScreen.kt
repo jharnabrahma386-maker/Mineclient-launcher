@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -73,7 +74,8 @@ fun MySkinsScreen(
     onToggleFavorite: (String) -> Unit,
     onDuplicateSkin: (String) -> Unit,
     onDeleteSkin: (String) -> Unit,
-    onImportToMinecraft: (SavedSkin) -> Unit
+    onImportToMinecraft: (SavedSkin) -> Unit,
+    onOpenDownloads: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var renameTarget by remember { mutableStateOf<SavedSkin?>(null) }
@@ -109,12 +111,27 @@ fun MySkinsScreen(
                     .fillMaxSize()
                     .widthIn(max = 760.dp)
             ) {
-                Text(
-                    text = stringResource(R.string.my_skins),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.my_skins),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    TextButton(
+                        onClick = onOpenDownloads,
+                        modifier = Modifier.testTag("my_skins_open_exports_button")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Exports (.mcpack)")
+                    }
+                }
 
                 TabRow(selectedTabIndex = selectedTab) {
                     Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Custom") })

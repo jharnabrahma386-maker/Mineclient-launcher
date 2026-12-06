@@ -146,6 +146,32 @@ class MinecraftIntegrationManager(private val context: Context) {
         }
     }
 
+    fun openExternalUrl(url: String): LaunchResult {
+        return try {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(webIntent)
+            LaunchResult.OpenedPlayStore
+        } catch (e: Exception) {
+            LaunchResult.Error("Unable to open link: ${e.localizedMessage}")
+        }
+    }
+
+    fun openMinecraftMarketplace(): LaunchResult {
+        val info = getInstalledMinecraftInfo()
+        if (info.isAnyInstalled) {
+            val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse("minecraft://openStore/?showStoreOffer=home"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val launched = runCatching {
+                context.startActivity(deepLink)
+                true
+            }.getOrDefault(false)
+            if (launched) return LaunchResult.Launched(MINECRAFT_PACKAGE)
+            return launchOfficialMinecraft()
+        }
+        return openExternalUrl("https://www.minecraft.net/en-us/marketplace")
+    }
+
     suspend fun createMcPack(
         skin: SavedSkin,
         pixels: IntArray,

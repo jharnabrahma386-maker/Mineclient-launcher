@@ -1,36 +1,45 @@
 package com.example
 
+import android.Manifest
 import android.accounts.AccountManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.Choreographer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,8 +48,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -48,7 +59,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.SettingsRepository
-import com.example.domain.model.PerformanceProfile
 import com.example.domain.model.SkinSource
 import com.example.ui.MainViewModel
 import com.example.ui.components.GamerProfileSheet
@@ -58,19 +68,22 @@ import com.example.ui.components.SupportedVersionsSheet
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MySkinsScreen
+import com.example.ui.screens.OverlayEngineScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SkinEditorScreen
 import com.example.ui.screens.SkinLibraryScreen
 import com.example.ui.theme.BlockCraftTheme
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
 private object Routes {
     const val HOME = "home"
+    const val OVERLAY = "overlay"
+    const val EDITOR = "editor"
     const val LIBRARY = "library"
     const val MY_SKINS = "my_skins"
     const val SETTINGS = "settings"
-    const val EDITOR = "editor"
     const val DOWNLOADS = "downloads"
 }
 
@@ -95,13 +108,13 @@ class MainActivity : ComponentActivity() {
             }
             val modes = display?.supportedModes
             val maxRate = modes?.maxOfOrNull { it.refreshRate } ?: display?.refreshRate ?: 60f
-            maxRate.roundToInt()
+            maxRate.roundToInt().coerceAtLeast(60)
         } catch (_: Exception) {
             60
         }
     }
 
-    private fun applyPreferredRefreshRate(profile: PerformanceProfile) {
+    private fun applyPreferredRefreshRate(targetFps: Int, thermalThrottled: Boolean) {
         try {
             val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 display
@@ -112,21 +125,25 @@ class MainActivity : ComponentActivity() {
             val modes = display.supportedModes
             if (modes.isEmpty()) return
 
-            val targetMode = when (profile) {
-                PerformanceProfile.HIGH_REFRESH -> modes.maxByOrNull { it.refreshRate }
-                PerformanceProfile.LOW_END_LITE -> modes.minByOrNull { it.refreshRate }
-                PerformanceProfile.BALANCED -> null
+            val effectiveTarget = if (thermalThrottled) 60f else targetFps.coerceIn(60, 300).toFloat()
+            val chosen = if (thermalThrottled) {
+                modes.minByOrNull { it.refreshRate }
+            } else {
+                modes.filter { it.refreshRate <= effectiveTarget + 1f }.maxByOrNull { it.refreshRate }
+                    ?: modes.maxByOrNull { it.refreshRate }
             }
             val params = window.attributes
-            params.preferredDisplayModeId = targetMode?.modeId ?: 0
+            params.preferredDisplayModeId = chosen?.modeId ?: 0
             window.attributes = params
         } catch (_: Exception) {
-            // Safe fallback on devices restricting mode switching
+            // Safe fallback on devices restricting display mode switching
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Enforce forced landscape orientation upon launch
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         enableEdgeToEdge()
 
         setContent {
@@ -142,6 +159,10 @@ class MainActivity : ComponentActivity() {
             val importDialogResult by vm.importDialogResult.collectAsStateWithLifecycle()
             val librarySkins by vm.librarySkins.collectAsStateWithLifecycle()
             val libraryPixelPreviews by vm.libraryPixelPreviewCache.collectAsStateWithLifecycle()
+            val isWebImporting by vm.isWebImporting.collectAsStateWithLifecycle()
+            val hasOverlayPermission by vm.hasOverlayPermission.collectAsStateWithLifecycle()
+            val isOverlayRunning by vm.isOverlayRunning.collectAsStateWithLifecycle()
+            val telemetry by vm.telemetry.collectAsStateWithLifecycle()
 
             var showVersionsSheet by remember { mutableStateOf(false) }
             var showProfileSheet by remember { mutableStateOf(false) }
@@ -149,12 +170,53 @@ class MainActivity : ComponentActivity() {
             val deviceRefreshRateHz = remember { getDeviceMaxRefreshRateHz() }
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
+            val lifecycleOwner = LocalLifecycleOwner.current
             val navController = rememberNavController()
             val backStackEntry by navController.currentBackStackEntryAsState()
             val currentRoute = backStackEntry?.destination?.route
 
-            LaunchedEffect(settings.performanceProfile) {
-                applyPreferredRefreshRate(settings.performanceProfile)
+            // Real-time Choreographer FPS measurement inside the app
+            DisposableEffect(lifecycleOwner) {
+                vm.updateDeviceDisplayMetrics(deviceRefreshRateHz)
+                var active = true
+                var frames = 0
+                var startNs = 0L
+                val cb = object : Choreographer.FrameCallback {
+                    override fun doFrame(frameTimeNanos: Long) {
+                        if (!active) return
+                        if (startNs == 0L) startNs = frameTimeNanos
+                        frames++
+                        val diff = frameTimeNanos - startNs
+                        if (diff >= 800_000_000L) {
+                            val fps = (frames * 1_000_000_000.0 / diff).roundToInt().coerceIn(1, 360)
+                            vm.updateDeviceDisplayMetrics(deviceRefreshRateHz, fps)
+                            frames = 0
+                            startNs = frameTimeNanos
+                        }
+                        Choreographer.getInstance().postFrameCallback(this)
+                    }
+                }
+                Choreographer.getInstance().postFrameCallback(cb)
+
+                val obs = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        vm.refreshOverlayPermission()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose {
+                    active = false
+                    Choreographer.getInstance().removeFrameCallback(cb)
+                    lifecycleOwner.lifecycle.removeObserver(obs)
+                }
+            }
+
+            // Apply high refresh rate target (60–300 FPS) with automatic thermal guard step-down
+            LaunchedEffect(settings.overlayConfig.targetFps, telemetry.thermalThrottleEngaged) {
+                applyPreferredRefreshRate(
+                    targetFps = settings.overlayConfig.targetFps,
+                    thermalThrottled = telemetry.thermalThrottleEngaged
+                )
             }
 
             LaunchedEffect(Unit) {
@@ -166,6 +228,44 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 vm.recreateRequested.collect {
                     recreate()
+                }
+            }
+
+            val overlayPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) {
+                vm.refreshOverlayPermission()
+                if (Settings.canDrawOverlays(this@MainActivity)) {
+                    vm.startFloatingOverlay()
+                }
+            }
+
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) {
+                vm.startFloatingOverlay()
+            }
+
+            fun requestStartOverlayWithPermissions() {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    runCatching { overlayPermissionLauncher.launch(intent) }
+                        .onFailure {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Enable 'Display over other apps' in Android Settings.")
+                            }
+                        }
+                    return
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    vm.startFloatingOverlay()
                 }
             }
 
@@ -197,183 +297,127 @@ class MainActivity : ComponentActivity() {
             }
 
             BlockCraftTheme(themeMode = settings.themeMode) {
-                val showTopLevelNav = currentRoute in listOf(
-                    Routes.HOME, Routes.LIBRARY, Routes.MY_SKINS, Routes.SETTINGS
-                )
-
                 val (activeSkin, activePixels) = vm.getActiveSkin(settings.activeSkinId)
                 val selectedVersion = vm.getSelectedVersion(settings.selectedVersionId)
 
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val useNavRail = maxWidth >= 600.dp
+                fun navigateTab(route: String) {
+                    navController.navigate(route) {
+                        popUpTo(Routes.HOME) { inclusive = (route == Routes.HOME) }
+                        launchSingleTop = true
+                    }
+                }
 
-                    Scaffold(
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        bottomBar = {
-                            if (showTopLevelNav && !useNavRail) {
-                                Column {
-                                    if (currentRoute != Routes.SETTINGS) {
-                                        LauncherPlayBottomDock(
-                                            activeSkin = activeSkin,
-                                            activePixels = activePixels,
-                                            selectedVersion = selectedVersion,
-                                            installedInfo = installedInfo,
-                                            onOpenVersionPicker = { showVersionsSheet = true },
-                                            onLaunchMinecraft = { vm.launchMinecraft() }
-                                        )
-                                    }
-                                    NavigationBar {
-                                        NavigationBarItem(
-                                            selected = currentRoute == Routes.HOME,
-                                            onClick = {
-                                                navController.navigate(Routes.HOME) {
-                                                    popUpTo(Routes.HOME) { inclusive = true }
-                                                    launchSingleTop = true
-                                                }
-                                            },
-                                            icon = { Icon(Icons.Filled.Home, contentDescription = null) },
-                                            label = { Text(stringResource(R.string.nav_home)) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = currentRoute == Routes.LIBRARY,
-                                            onClick = {
-                                                navController.navigate(Routes.LIBRARY) {
-                                                    popUpTo(Routes.HOME)
-                                                    launchSingleTop = true
-                                                }
-                                            },
-                                            icon = { Icon(Icons.Filled.Collections, contentDescription = null) },
-                                            label = { Text(stringResource(R.string.nav_library)) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = currentRoute == Routes.MY_SKINS,
-                                            onClick = {
-                                                navController.navigate(Routes.MY_SKINS) {
-                                                    popUpTo(Routes.HOME)
-                                                    launchSingleTop = true
-                                                }
-                                            },
-                                            icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                                            label = { Text(stringResource(R.string.nav_my_skins)) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = currentRoute == Routes.SETTINGS,
-                                            onClick = {
-                                                navController.navigate(Routes.SETTINGS) {
-                                                    popUpTo(Routes.HOME)
-                                                    launchSingleTop = true
-                                                }
-                                            },
-                                            icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                                            label = { Text(stringResource(R.string.nav_settings)) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    ) { innerPadding ->
-                        Row(
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                    ) {
+                        // Forced-Landscape Persistent Side NavigationRail
+                        NavigationRail(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(innerPadding)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
                         ) {
-                            if (showTopLevelNav && useNavRail) {
-                                NavigationRail(modifier = Modifier.fillMaxHeight()) {
-                                    NavigationRailItem(
-                                        selected = currentRoute == Routes.HOME,
-                                        onClick = {
-                                            navController.navigate(Routes.HOME) {
-                                                popUpTo(Routes.HOME) { inclusive = true }
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = { Icon(Icons.Filled.Home, contentDescription = null) },
-                                        label = { Text(stringResource(R.string.nav_home)) }
-                                    )
-                                    NavigationRailItem(
-                                        selected = currentRoute == Routes.LIBRARY,
-                                        onClick = {
-                                            navController.navigate(Routes.LIBRARY) {
-                                                popUpTo(Routes.HOME)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = { Icon(Icons.Filled.Collections, contentDescription = null) },
-                                        label = { Text(stringResource(R.string.nav_library)) }
-                                    )
-                                    NavigationRailItem(
-                                        selected = currentRoute == Routes.MY_SKINS,
-                                        onClick = {
-                                            navController.navigate(Routes.MY_SKINS) {
-                                                popUpTo(Routes.HOME)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
-                                        label = { Text(stringResource(R.string.nav_my_skins)) }
-                                    )
-                                    NavigationRailItem(
-                                        selected = currentRoute == Routes.SETTINGS,
-                                        onClick = {
-                                            navController.navigate(Routes.SETTINGS) {
-                                                popUpTo(Routes.HOME)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                                        label = { Text(stringResource(R.string.nav_settings)) }
-                                    )
-                                }
-                            }
+                            NavigationRailItem(
+                                selected = currentRoute == Routes.HOME,
+                                onClick = { navigateTab(Routes.HOME) },
+                                icon = { Icon(Icons.Filled.Home, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_home)) }
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == Routes.OVERLAY,
+                                onClick = { navigateTab(Routes.OVERLAY) },
+                                icon = { Icon(Icons.Filled.Layers, contentDescription = null) },
+                                label = { Text("Overlay") }
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == Routes.EDITOR,
+                                onClick = { navigateTab(Routes.EDITOR) },
+                                icon = { Icon(Icons.Filled.Brush, contentDescription = null) },
+                                label = { Text("Studio") }
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == Routes.LIBRARY,
+                                onClick = { navigateTab(Routes.LIBRARY) },
+                                icon = { Icon(Icons.Filled.Collections, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_library)) }
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == Routes.MY_SKINS || currentRoute == Routes.DOWNLOADS,
+                                onClick = { navigateTab(Routes.MY_SKINS) },
+                                icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_my_skins)) }
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == Routes.SETTINGS,
+                                onClick = { navigateTab(Routes.SETTINGS) },
+                                icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                                label = { Text(stringResource(R.string.nav_settings)) }
+                            )
+                        }
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                NavHost(
-                                    navController = navController,
-                                    startDestination = Routes.HOME,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    composable(Routes.HOME) {
-                                        HomeScreen(
-                                            activeSkin = activeSkin,
-                                            activePixels = activePixels,
-                                            installedInfo = installedInfo,
-                                            selectedVersion = selectedVersion,
-                                            supportedVersions = vm.supportedVersions,
-                                            performanceProfile = settings.performanceProfile,
-                                            deviceRefreshRateHz = deviceRefreshRateHz,
-                                            totalSavedCount = savedSkins.size,
-                                            gamerEmail = settings.gamerEmail,
-                                            gamerTag = settings.gamerTag,
-                                            isProfileConnected = settings.isProfileConnected,
-                                            isAnyModalOpen = showVersionsSheet || showProfileSheet || importDialogResult != null,
-                                            onOpenProfile = { showProfileSheet = true },
-                                            onLaunchMinecraft = { vm.launchMinecraft() },
-                                            onOpenVersionPicker = { showVersionsSheet = true },
-                                            onSelectPerformanceProfile = vm::setPerformanceProfile,
+                        Column(modifier = Modifier.weight(1f)) {
+                            NavHost(
+                                navController = navController,
+                                startDestination = Routes.HOME,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                composable(Routes.HOME) {
+                                    HomeScreen(
+                                        activeSkin = activeSkin,
+                                        activePixels = activePixels,
+                                        installedInfo = installedInfo,
+                                        selectedVersion = selectedVersion,
+                                        performanceProfile = settings.performanceProfile,
+                                        overlayConfig = settings.overlayConfig,
+                                        telemetry = telemetry,
+                                        hasOverlayPermission = hasOverlayPermission,
+                                        isOverlayRunning = isOverlayRunning,
+                                        gamerEmail = settings.gamerEmail,
+                                        gamerTag = settings.gamerTag,
+                                        isProfileConnected = settings.isProfileConnected,
+                                        isAnyModalOpen = showVersionsSheet || showProfileSheet || importDialogResult != null,
+                                        onOpenProfile = { showProfileSheet = true },
+                                        onLaunchMinecraft = { vm.launchMinecraft() },
+                                        onOpenVersionPicker = { showVersionsSheet = true },
+                                        onOpenOverlayEngine = { navigateTab(Routes.OVERLAY) },
+                                        onToggleOverlayQuick = {
+                                            if (isOverlayRunning) vm.stopFloatingOverlay()
+                                            else requestStartOverlayWithPermissions()
+                                        },
+                                        onUpdateOverlayConfig = vm::updateOverlayConfig,
+                                        onOptimizeMemory = vm::optimizeMemoryNow,
                                         onImportActiveSkin = {
                                             activeSkin?.let { vm.importSkinToMinecraft(it, activePixels) }
                                         },
                                         onRandomizeQuickSkin = {
                                             vm.openRandomSkinInEditor()
-                                            navController.navigate(Routes.EDITOR)
+                                            navigateTab(Routes.EDITOR)
                                         },
-                                        onOpenSkinEditor = {
-                                            if (activeSkin != null) {
-                                                vm.openSkinInEditor(activeSkin)
-                                            } else {
-                                                vm.startNewBlankSkin()
-                                            }
-                                            navController.navigate(Routes.EDITOR)
-                                        },
-                                        onOpenSkinLibrary = {
-                                            navController.navigate(Routes.LIBRARY)
-                                        },
-                                        onOpenMySkins = {
-                                            navController.navigate(Routes.MY_SKINS)
-                                        },
-                                        onOpenDownloads = {
-                                            navController.navigate(Routes.DOWNLOADS)
+                                        onOpenCharacterStudio = {
+                                            navigateTab(Routes.EDITOR)
                                         }
+                                    )
+                                }
+
+                                composable(Routes.OVERLAY) {
+                                    OverlayEngineScreen(
+                                        config = settings.overlayConfig,
+                                        telemetry = telemetry,
+                                        hasOverlayPermission = hasOverlayPermission,
+                                        isOverlayRunning = isOverlayRunning,
+                                        onRequestOverlayPermission = { requestStartOverlayWithPermissions() },
+                                        onStartOverlay = { requestStartOverlayWithPermissions() },
+                                        onStopOverlay = vm::stopFloatingOverlay,
+                                        onUpdateConfig = vm::updateOverlayConfig,
+                                        onApplyPreset = vm::applyControlPreset,
+                                        onMoveControl = vm::moveControlElement,
+                                        onResizeControl = vm::resizeControlElement,
+                                        onOptimizeMemory = vm::optimizeMemoryNow,
+                                        onLaunchWithOverlay = { vm.launchMinecraft() }
                                     )
                                 }
 
@@ -381,12 +425,10 @@ class MainActivity : ComponentActivity() {
                                     SkinEditorScreen(
                                         state = editorState,
                                         showGrid = settings.showEditorGrid,
-                                        characterModels = vm.defaultCharacterModels,
-                                        characterModelPreviews = vm.characterModelPreviews,
-                                        onBack = { navController.popBackStack() },
+                                        onSetDynamicMode = vm::setEditorDynamicMode,
+                                        onUpdateCharacterBuild = vm::updateCharacterBuild,
                                         onUpdateName = vm::updateEditorName,
                                         onUpdateModel = vm::updateEditorModel,
-                                        onSelectCharacterModel = vm::applyCharacterModel,
                                         onSelectPart = vm::selectEditorPart,
                                         onSelectFace = vm::selectEditorFace,
                                         onSelectLayer = vm::selectEditorLayer,
@@ -399,7 +441,7 @@ class MainActivity : ComponentActivity() {
                                         onUndo = vm::undo,
                                         onRedo = vm::redo,
                                         onApplyWardrobe = vm::applyWardrobeItem,
-                                        onRandomize = vm::randomizeSkinInEditor,
+                                        onRandomize = vm::randomizeCharacterBuild,
                                         onNewBlank = { vm.startFromEmptyCanvas(editorState.modelType) },
                                         onSaveOnly = { vm.saveEditorSkin(andImportToMinecraft = false) },
                                         onSaveAndImportToMinecraft = { vm.saveEditorSkin(andImportToMinecraft = true) }
@@ -410,16 +452,25 @@ class MainActivity : ComponentActivity() {
                                     SkinLibraryScreen(
                                         skins = librarySkins,
                                         pixelPreviews = libraryPixelPreviews,
+                                        isWebImporting = isWebImporting,
                                         onImportPngFromPhone = { importPngLauncher.launch(arrayOf("image/png")) },
+                                        onImportFromWebUrl = { url, name, model ->
+                                            vm.importSkinFromWebUrl(url, name, model)
+                                        },
+                                        onImportByUsername = { username, model ->
+                                            vm.importSkinByUsername(username, model)
+                                        },
+                                        onOpenExternalRepo = vm::openExternalSkinRepo,
+                                        onOpenMarketplace = vm::openMinecraftMarketplace,
                                         onSurpriseRandomSkin = {
                                             vm.openRandomSkinInEditor()
-                                            navController.navigate(Routes.EDITOR)
+                                            navigateTab(Routes.EDITOR)
                                         },
                                         onGenerateMoreSkins = { cat -> vm.generateMoreLibrarySkins(cat, 12) },
                                         onDownloadSkin = { item, fav -> vm.downloadLibrarySkin(item, fav) },
                                         onEditSkin = { item ->
                                             vm.openLibrarySkinInEditor(item)
-                                            navController.navigate(Routes.EDITOR)
+                                            navigateTab(Routes.EDITOR)
                                         },
                                         onImportToMinecraft = { item -> vm.importLibrarySkinDirectly(item) }
                                     )
@@ -432,18 +483,19 @@ class MainActivity : ComponentActivity() {
                                         activeSkinId = activeSkin?.id,
                                         onSetActiveSkin = vm::setActiveSkin,
                                         onCreateNewSkin = {
-                                            vm.startNewBlankSkin()
-                                            navController.navigate(Routes.EDITOR)
+                                            vm.startNewDynamicCharacter()
+                                            navigateTab(Routes.EDITOR)
                                         },
                                         onEditSkin = { skin ->
                                             vm.openSkinInEditor(skin)
-                                            navController.navigate(Routes.EDITOR)
+                                            navigateTab(Routes.EDITOR)
                                         },
                                         onRenameSkin = vm::renameSavedSkin,
                                         onToggleFavorite = vm::toggleFavorite,
                                         onDuplicateSkin = vm::duplicateSavedSkin,
                                         onDeleteSkin = vm::deleteSavedSkin,
-                                        onImportToMinecraft = { skin -> vm.importSkinToMinecraft(skin) }
+                                        onImportToMinecraft = { skin -> vm.importSkinToMinecraft(skin) },
+                                        onOpenDownloads = { navController.navigate(Routes.DOWNLOADS) }
                                     )
                                 }
 
@@ -469,17 +521,17 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
-                                if (useNavRail && showTopLevelNav && currentRoute != Routes.SETTINGS) {
-                                    LauncherPlayBottomDock(
-                                        activeSkin = activeSkin,
-                                        activePixels = activePixels,
-                                        selectedVersion = selectedVersion,
-                                        installedInfo = installedInfo,
-                                        onOpenVersionPicker = { showVersionsSheet = true },
-                                        onLaunchMinecraft = { vm.launchMinecraft() },
-                                        modifier = Modifier.navigationBarsPadding()
-                                    )
-                                }
+
+                            if (currentRoute in listOf(Routes.LIBRARY, Routes.MY_SKINS)) {
+                                LauncherPlayBottomDock(
+                                    activeSkin = activeSkin,
+                                    activePixels = activePixels,
+                                    selectedVersion = selectedVersion,
+                                    installedInfo = installedInfo,
+                                    onOpenVersionPicker = { showVersionsSheet = true },
+                                    onLaunchMinecraft = { vm.launchMinecraft() },
+                                    modifier = Modifier.navigationBarsPadding()
+                                )
                             }
                         }
                     }
@@ -505,13 +557,7 @@ class MainActivity : ComponentActivity() {
                         onPickSavedEmail = {
                             runCatching {
                                 val intent = AccountManager.newChooseAccountIntent(
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null
+                                    null, null, null, null, null, null, null
                                 )
                                 pickSavedAccountLauncher.launch(intent)
                             }.onFailure {
