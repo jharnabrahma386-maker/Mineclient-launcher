@@ -100,6 +100,7 @@ fun HomeScreen(
     gamerTag: String,
     isProfileConnected: Boolean,
     isAnyModalOpen: Boolean = false,
+    cacheStatusText: String? = null,
     onOpenProfile: () -> Unit,
     onLaunchMinecraft: () -> Unit,
     onOpenVersionPicker: () -> Unit,
@@ -217,6 +218,24 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (!cacheStatusText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = CyanAccent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.65f)),
+                        modifier = Modifier.testTag("home_cache_status_chip")
+                    ) {
+                        Text(
+                            text = cacheStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CyanAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -699,6 +718,9 @@ fun HomeScreen(
                                     }
                                     if (isProfileConnected) {
                                         append(" • ${gamerTag.ifBlank { gamerEmail }}")
+                                    }
+                                    if (activeSkin != null) {
+                                        append(" • ${activeSkin.name}")
                                     }
                                 },
                                 style = MaterialTheme.typography.labelSmall,

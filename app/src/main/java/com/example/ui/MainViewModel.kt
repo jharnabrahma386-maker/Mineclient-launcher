@@ -13,6 +13,7 @@ import com.example.data.InstalledMinecraftInfo
 import com.example.data.LaunchResult
 import com.example.data.McPackExportResult
 import com.example.data.MinecraftIntegrationManager
+import com.example.data.MinecraftSyncManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
 import com.example.data.StorageStats
@@ -91,6 +92,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val skinRepo = SkinRepository(application)
     private val settingsRepo = SettingsRepository(application)
     private val mcManager = MinecraftIntegrationManager(application)
+    private val syncManager = MinecraftSyncManager(application)
     private val telemetryManager = SystemTelemetryManager(application)
     private val addonManager = BedrockAddonManager(application)
 
@@ -141,6 +143,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAddonExporting = MutableStateFlow(false)
     val isAddonExporting: StateFlow<Boolean> = _isAddonExporting.asStateFlow()
 
+    private val _cacheStatusText = MutableStateFlow<String?>(null)
+    val cacheStatusText: StateFlow<String?> = _cacheStatusText.asStateFlow()
+
     @Volatile
     private var deviceMaxHz: Int = 60
 
@@ -150,12 +155,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var pendingSafPixels: IntArray? = null
     var pendingSafFile: File? = null
     var pendingAddonFile: File? = null
+    private var pendingLegacyPngExport: Pair<SavedSkin, IntArray>? = null
 
     private val _snackbarMessages = MutableSharedFlow<String>()
     val snackbarMessages = _snackbarMessages.asSharedFlow()
 
     private val _recreateRequested = MutableSharedFlow<Unit>()
     val recreateRequested = _recreateRequested.asSharedFlow()
+
+    private val _requestLegacyStoragePermission = MutableSharedFlow<Unit>()
+    val requestLegacyStoragePermission = _requestLegacyStoragePermission.asSharedFlow()
 
     val supportedVersions: List<MinecraftVersionInfo> = SkinPresets.supportedMinecraftVersions
 
@@ -670,38 +679,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun launchMinecraft() {
-        refreshOverlayPermission()
-        val cfg = settings.value.overlayConfig
-        if (cfg.autoStartOnLaunch && _hasOverlayPermission.value && !OverlayStateBus.isRunning.value) {
-            OverlayStateBus.updateConfig(cfg)
-            OverlayHudService.start(getApplication())
-        }
-
-        val info = mcManager.getInstalledMinecraftInfo()
-        _installedMinecraftInfo.value = info
-        _isMinecraftInstalled.value = info.isAnyInstalled
-        val selectedVersion = getSelectedVersion(settings.value.selectedVersionId)
-
-        when (val res = mcManager.launchOfficialMinecraft(selectedVersion.track)) {
-            is LaunchResult.Launched -> {
-                val installedVer = if (res.packageLaunched == MinecraftIntegrationManager.MINECRAFT_BETA_PACKAGE) {
-                    info.betaVersionName ?: "Preview"
-                } else {
-                    info.officialVersionName ?: "Official"
-                }
-                val currentSettings = settings.value
-                val overlayTag = if (OverlayStateBus.isRunning.value) " + HUD Overlay" else ""
-                val msg = if (currentSettings.isProfileConnected) {
-                    "Launching Minecraft ($installedVer$overlayTag) as ${currentSettings.gamerTag.ifBlank { currentSettings.gamerEmail }}..."
-                } else {
-                    "Launching Minecraft ($installedVer$overlayTag)..."
-                }
-                emitMessage(msg)
+        viewModelScope.launch {
+            refreshOverlayPermission()
+            val currentSettings = settings.value
+            val cfg = currentSettings.overlayConfig
+            if (cfg.autoStartOnLaunch && _hasOverlayPermission.value && !OverlayStateBus.isRunning.value) {
+                OverlayStateBus.updateConfig(cfg)
+                OverlayHudService.start(getApplication())
             }
-            LaunchResult.OpenedPlayStore -> {
-                emitMessage("Official Minecraft not installed. Opening Google Play Store...")
+
+            // Re-sync custom gamertag to Bedrock & Java local configs before launch
+            val activeTag = currentSettings.gamerTag.trim().ifBlank {
+                currentSettings.gamerEmail.trim().substringBefore("@").take(16)
             }
-            is LaunchResult.Error -> emitMessage(res.message)
+            if (activeTag.isNotBlank()) {
+                syncManager.syncGamertagToGameConfigs(
+                    gamertag = activeTag,
+                    email = currentSettings.gamerEmail,
+                    xboxLinkedGamertag = currentSettings.xboxLinkedGamertag
+                )
+            }
+
+            // Quietly clear stale skin & marketplace caches if optional setting is enabled
+            if (currentSettings.autoClearGameCache) {
+                _cacheStatusText.value = "Clearing stale skin cache…"
+                val clearRes = syncManager.clearStaleGameCaches(
+                    preservedSkinCountProvider = { skinRepo.loadAllSkins().size }
+                )
+                _cacheStatusText.value = if (clearRes.deletedEntries > 0) {
+                    "Cleared ${clearRes.deletedEntries} cache items (${clearRes.preservedSkinCount} skins intact)"
+                } else {
+                    null
+                }
+            }
+
+            val info = mcManager.getInstalledMinecraftInfo()
+            _installedMinecraftInfo.value = info
+            _isMinecraftInstalled.value = info.isAnyInstalled
+            val selectedVersion = getSelectedVersion(currentSettings.selectedVersionId)
+
+            when (val res = mcManager.launchOfficialMinecraft(selectedVersion.track)) {
+                is LaunchResult.Launched -> {
+                    val installedVer = if (res.packageLaunched == MinecraftIntegrationManager.MINECRAFT_BETA_PACKAGE) {
+                        info.betaVersionName ?: "Preview"
+                    } else {
+                        info.officialVersionName ?: "Official"
+                    }
+                    val overlayTag = if (OverlayStateBus.isRunning.value) " + HUD Overlay" else ""
+                    val activeSkinName = getActiveSkin(currentSettings.activeSkinId).first?.name
+                    val skinSuffix = if (!activeSkinName.isNullOrBlank()) " • Skin: $activeSkinName" else ""
+                    val msg = if (currentSettings.isProfileConnected) {
+                        "Launching Minecraft ($installedVer$overlayTag) as ${activeTag.ifBlank { currentSettings.gamerEmail }}$skinSuffix"
+                    } else {
+                        "Launching Minecraft ($installedVer$overlayTag)$skinSuffix"
+                    }
+                    emitMessage(msg)
+                }
+                LaunchResult.OpenedPlayStore -> {
+                    emitMessage("Official Minecraft not installed. Opening Google Play Store...")
+                }
+                is LaunchResult.Error -> emitMessage(res.message)
+            }
+
+            if (_cacheStatusText.value != null) {
+                delay(3000L)
+                _cacheStatusText.value = null
+            }
         }
     }
 
@@ -751,9 +794,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 xboxLinkedGamertag = xboxLinkedGamertag,
                 linkWithXbox = linkWithXbox
             )
-            val displayTag = gamertag.trim().ifEmpty { email.trim().substringBefore("@") }
-            val linkedSuffix = if (linkWithXbox) " (Xbox Gamertag linked)" else ""
-            emitMessage("Profile saved: $displayTag$linkedSuffix")
+            val displayTag = gamertag.trim().take(16).ifEmpty { email.trim().substringBefore("@").take(16) }
+            val syncRes = syncManager.syncGamertagToGameConfigs(
+                gamertag = displayTag,
+                email = email.trim(),
+                xboxLinkedGamertag = xboxLinkedGamertag.trim().ifEmpty { if (linkWithXbox) displayTag else "" }
+            )
+            val linkedSuffix = if (linkWithXbox) " • Xbox linked" else ""
+            emitMessage("${syncRes.summary}$linkedSuffix")
             if (launchAfterSave) {
                 launchMinecraft()
             }
@@ -763,22 +811,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun signOutGamerProfile() {
         viewModelScope.launch {
             settingsRepo.signOutGamerProfile()
-            emitMessage("Signed out of local gamer profile")
+            emitMessage("Signed out of gamer profile")
         }
     }
 
     fun openXboxAccountManager() {
-        when (val res = mcManager.openXboxAccountManager()) {
-            is LaunchResult.Launched -> emitMessage("Opening Xbox App...")
-            LaunchResult.OpenedPlayStore -> emitMessage("Opening Xbox / Microsoft Account in browser...")
+        // Direct external-link action opens exact Xbox Change Gamertag page without extra path/tracking params
+        when (val res = mcManager.openXboxChangeGamertagPortal()) {
+            is LaunchResult.Launched -> emitMessage("Opening Xbox Change Gamertag page...")
+            LaunchResult.OpenedPlayStore -> emitMessage("Opening ${MinecraftSyncManager.XBOX_CHANGE_GAMERTAG_URL}...")
             is LaunchResult.Error -> emitMessage(res.message)
         }
     }
 
     fun openXboxChangeGamertagPortal(customTag: String) {
         when (val res = mcManager.openXboxChangeGamertagPortal()) {
-            is LaunchResult.Launched -> emitMessage("Opening Xbox App to update gamertag '$customTag'...")
-            LaunchResult.OpenedPlayStore -> emitMessage("Copied '$customTag' — paste it on Microsoft/Xbox to sync in official Minecraft PE.")
+            is LaunchResult.Launched -> emitMessage("Opening Xbox to update gamertag '$customTag'...")
+            LaunchResult.OpenedPlayStore -> emitMessage("Copied '$customTag' — opening ${MinecraftSyncManager.XBOX_CHANGE_GAMERTAG_URL}")
             is LaunchResult.Error -> emitMessage(res.message)
         }
     }
@@ -1158,20 +1207,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val px = pixelsOverride ?: _skinPixelCache.value[skin.id] ?: skinRepo.loadSkinPixels(skin.fileName)
             pendingSafPixels = px
-            val selectedTrack = getSelectedVersion(settings.value.selectedVersionId).track
-            mcManager.createMcPack(skin, px, skinRepo.exportsDir)
-                .onSuccess { file ->
-                    pendingSafFile = file
-                    val info = mcManager.getInstalledMinecraftInfo()
-                    _installedMinecraftInfo.value = info
-                    _isMinecraftInstalled.value = info.isAnyInstalled
-                    val result = mcManager.openFileWithMinecraft(file, selectedTrack)
-                    _importDialogResult.value = result
-                    refreshAll()
+            val currentSettings = settings.value
+            val selectedTrack = getSelectedVersion(currentSettings.selectedVersionId).track
+
+            // 1. Optional quiet background skin & marketplace cache clearing
+            val cacheRes = if (currentSettings.autoClearGameCache) {
+                _cacheStatusText.value = "Clearing stale skin cache…"
+                syncManager.clearStaleGameCaches(
+                    preservedSkinCountProvider = { skinRepo.loadAllSkins().size }
+                )
+            } else null
+
+            // 2. Export clean, unmodified PNG to Pictures/BlockCraftSkins (or Download/BlockCraftSkins) + MediaScanner sync
+            val pngRes = syncManager.exportSkinPngToGallery(skin, px)
+            if (pngRes.needsLegacyStoragePermission) {
+                pendingLegacyPngExport = skin to px
+                _requestLegacyStoragePermission.emit(Unit)
+            }
+
+            // 3. Generate/update single maintained "BlockCraft Skins" Bedrock pack (stable UUIDs, no duplicates, validated)
+            val detectedVersion = mcManager.getDetectedVersionForTrack(selectedTrack)
+            syncManager.buildOrUpdateBedrockSkinPack(
+                skin = skin,
+                pixels = px,
+                exportsDir = skinRepo.exportsDir,
+                detectedMinecraftVersion = detectedVersion
+            ).onSuccess { packRes ->
+                pendingSafFile = packRes.mcPackFile
+                val info = mcManager.getInstalledMinecraftInfo()
+                _installedMinecraftInfo.value = info
+                _isMinecraftInstalled.value = info.isAnyInstalled
+
+                val baseResult = if (packRes.directPackDir != null) {
+                    McPackExportResult(
+                        file = packRes.mcPackFile,
+                        contentUri = mcManager.getShareUri(packRes.mcPackFile),
+                        launchedMinecraft = false,
+                        statusMessage = packRes.statusNote
+                    )
+                } else {
+                    mcManager.openFileWithMinecraft(packRes.mcPackFile, selectedTrack)
                 }
-                .onFailure { err ->
-                    emitMessage("Export failed: ${err.localizedMessage}")
+
+                val combinedMessage = buildString {
+                    if (pngRes.success) {
+                        appendLine("Gallery PNG: ${pngRes.displayLocation}${if (pngRes.scanConfirmed) " (synced)" else ""}")
+                    } else {
+                        appendLine("Gallery PNG: ${pngRes.message}")
+                    }
+                    appendLine(packRes.statusNote)
+                    if (packRes.directPackDir == null && baseResult.statusMessage.isNotBlank()) {
+                        append(baseResult.statusMessage)
+                    }
+                }.trim()
+
+                _importDialogResult.value = baseResult.copy(
+                    statusMessage = combinedMessage,
+                    pngLocation = if (pngRes.success) pngRes.displayLocation else null,
+                    pngScanConfirmed = pngRes.scanConfirmed,
+                    validationSummary = packRes.validation.summary,
+                    directPackWritten = packRes.directPackDir != null,
+                    cacheNote = cacheRes?.message,
+                    cacheDirectAccessBlocked = cacheRes?.directAccessBlocked == true,
+                    updatedInPlace = packRes.updatedInPlace
+                )
+
+                emitMessage(
+                    if (pngRes.success) pngRes.message
+                    else "Pack updated (${packRes.mcPackFile.name}), PNG note: ${pngRes.message}"
+                )
+                refreshAll()
+            }.onFailure { err ->
+                emitMessage(
+                    if (pngRes.success) "${pngRes.message}. Pack error: ${err.localizedMessage}"
+                    else "Export failed: ${err.localizedMessage}"
+                )
+            }
+            _cacheStatusText.value = null
+        }
+    }
+
+    fun onLegacyStoragePermissionResult(granted: Boolean) {
+        val pending = pendingLegacyPngExport ?: return
+        pendingLegacyPngExport = null
+        if (!granted) {
+            emitMessage("Storage permission denied. Use 'Save .png' in the export dialog to pick a folder.")
+            return
+        }
+        viewModelScope.launch {
+            val (skin, px) = pending
+            val pngRes = syncManager.exportSkinPngToGallery(skin, px)
+            if (pngRes.success) {
+                _importDialogResult.update { cur ->
+                    cur?.copy(
+                        pngLocation = pngRes.displayLocation,
+                        pngScanConfirmed = pngRes.scanConfirmed
+                    )
                 }
+            }
+            emitMessage(pngRes.message)
+        }
+    }
+
+    fun clearGameSkinCacheNow() {
+        viewModelScope.launch {
+            _cacheStatusText.value = "Clearing stale skin & marketplace cache…"
+            trimThumbnailCaches()
+            val res = syncManager.clearStaleGameCaches(
+                preservedSkinCountProvider = { skinRepo.loadAllSkins().size }
+            )
+            refreshAll()
+            _cacheStatusText.value = res.message
+            emitMessage(res.message)
+            delay(3500L)
+            _cacheStatusText.value = null
+        }
+    }
+
+    fun openGuidedMinecraftCacheSettings() {
+        val track = getSelectedVersion(settings.value.selectedVersionId).track
+        when (val res = mcManager.openMinecraftAppStorageSettings(track)) {
+            is LaunchResult.Launched -> emitMessage("Tap Storage & cache → Clear cache (do NOT tap Clear storage).")
+            is LaunchResult.Error -> emitMessage(res.message)
+            LaunchResult.OpenedPlayStore -> Unit
+        }
+    }
+
+    fun setAutoClearGameCache(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setAutoClearGameCache(enabled)
+            emitMessage(
+                if (enabled) "Auto-clear stale skin cache enabled"
+                else "Auto-clear stale skin cache disabled"
+            )
         }
     }
 

@@ -39,7 +39,8 @@ data class UserSettings(
     val isProfileConnected: Boolean = false,
     val overlayConfig: OverlayHudConfig = OverlayHudConfig(),
     val savedBuildingAreas: List<SavedBuildingArea> = emptyList(),
-    val addonStatus: AddonStatusInfo = AddonStatusInfo()
+    val addonStatus: AddonStatusInfo = AddonStatusInfo(),
+    val autoClearGameCache: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -70,6 +71,7 @@ class SettingsRepository(private val context: Context) {
         val OVERLAY_CONFIG_JSON = stringPreferencesKey("overlay_config_json")
         val SAVED_AREAS_JSON = stringPreferencesKey("saved_building_areas_json")
         val ADDON_STATUS_JSON = stringPreferencesKey("addon_status_json")
+        val AUTO_CLEAR_GAME_CACHE = booleanPreferencesKey("auto_clear_game_cache")
     }
 
     val settingsFlow: Flow<UserSettings> = context.settingsDataStore.data.map { prefs ->
@@ -104,7 +106,8 @@ class SettingsRepository(private val context: Context) {
             isProfileConnected = prefs[Keys.IS_PROFILE_CONNECTED] ?: false,
             overlayConfig = overlay,
             savedBuildingAreas = areas,
-            addonStatus = addonStatus
+            addonStatus = addonStatus,
+            autoClearGameCache = prefs[Keys.AUTO_CLEAR_GAME_CACHE] ?: true
         )
     }
 
@@ -122,6 +125,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setShowEditorGrid(show: Boolean) {
         context.settingsDataStore.edit { it[Keys.SHOW_GRID] = show }
+    }
+
+    suspend fun setAutoClearGameCache(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_CLEAR_GAME_CACHE] = enabled }
     }
 
     suspend fun setActiveSkinId(skinId: String) {

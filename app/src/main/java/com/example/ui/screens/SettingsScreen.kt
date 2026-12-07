@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
@@ -58,7 +59,11 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetShowGrid: (Boolean) -> Unit,
-    onClearExportCache: () -> Unit
+    onClearExportCache: () -> Unit,
+    onSetAutoClearGameCache: (Boolean) -> Unit = {},
+    onClearGameSkinCacheNow: () -> Unit = {},
+    onOpenGuidedCacheSettings: () -> Unit = {},
+    cacheStatusText: String? = null
 ) {
     val context = LocalContext.current
     var showAbout by remember { mutableStateOf(false) }
@@ -157,13 +162,63 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OutlinedButton(
-                            onClick = onClearExportCache,
-                            modifier = Modifier.testTag("clear_export_cache_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Filled.Delete, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.clear_export_cache))
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    "Auto-clear stale skin & marketplace cache",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Runs quietly on skin export & launch. Never touches worlds, packs, or saved skins.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoClearGameCache,
+                                onCheckedChange = onSetAutoClearGameCache,
+                                modifier = Modifier.testTag("auto_clear_cache_switch")
+                            )
+                        }
+                        if (!cacheStatusText.isNullOrBlank()) {
+                            Text(
+                                text = cacheStatusText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = onClearExportCache,
+                                modifier = Modifier.testTag("clear_export_cache_button")
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.clear_export_cache))
+                            }
+                            OutlinedButton(
+                                onClick = onClearGameSkinCacheNow,
+                                modifier = Modifier.testTag("clear_game_skin_cache_button")
+                            ) {
+                                Icon(Icons.Filled.CleaningServices, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Clear Game Cache")
+                            }
+                            TextButton(
+                                onClick = onOpenGuidedCacheSettings,
+                                modifier = Modifier.testTag("guided_minecraft_cache_button")
+                            ) {
+                                Text("App Cache Info")
+                            }
                         }
                     }
                 }

@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.BedrockAddonManager
 import com.example.data.MinecraftIntegrationManager
+import com.example.data.MinecraftSyncManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
 import com.example.domain.model.AreaMeasurement
@@ -348,5 +349,105 @@ class ExampleRobolectricTest {
         val signedOut = repo.settingsFlow.first()
         assertTrue(!signedOut.isProfileConnected)
         assertTrue(!signedOut.isXboxGamertagLinked)
+    }
+
+    @Test
+    fun syncManager_updatesSingleMaintainedPackWithStableUuidsAndNoDuplicates() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sync = MinecraftSyncManager(context)
+        val exportsDir = File(context.filesDir, "test_maintained_pack").apply { deleteRecursively(); mkdirs() }
+        val px = SkinPresets.generateDefaultAdventurerPixels(SkinModelType.CLASSIC)
+
+        val skinA = SavedSkin("skin_alpha", "Alpha Knight", "alpha.png", SkinModelType.CLASSIC, SkinSource.CUSTOM)
+        val first = sync.buildOrUpdateBedrockSkinPack(skinA, px, exportsDir, "1.26.66.01").getOrThrow()
+        assertTrue(first.validation.isValid)
+        assertEquals(1, first.validation.skinCount)
+        assertEquals("1.26.66", first.validation.minEngineVersion)
+        assertFalse(first.validation.headerUuid == first.validation.moduleUuid)
+
+        // Re-exporting same skin updates in place with identical UUIDs and zero duplicates
+        val second = sync.buildOrUpdateBedrockSkinPack(
+            skinA.copy(name = "Alpha Knight v2"),
+            px,
+            exportsDir,
+            "1.27.2"
+        ).getOrThrow()
+        assertTrue(second.updatedInPlace)
+        assertTrue(second.validation.isValid)
+        assertEquals(1, second.validation.skinCount)
+        assertEquals(first.validation.headerUuid, second.validation.headerUuid)
+        assertEquals(first.validation.moduleUuid, second.validation.moduleUuid)
+        assertEquals("1.27.2", second.validation.minEngineVersion)
+
+        // Exporting a second skin adds to the same pack
+        val skinB = SavedSkin("skin_beta", "Beta Ranger", "beta.png", SkinModelType.SLIM, SkinSource.CUSTOM)
+        val third = sync.buildOrUpdateBedrockSkinPack(skinB, px, exportsDir, null).getOrThrow()
+        assertFalse(third.updatedInPlace)
+        assertTrue(third.validation.isValid)
+        assertEquals(2, third.validation.skinCount)
+        assertEquals("1.16.0", third.validation.minEngineVersion)
+
+        ZipFile(third.mcPackFile).use { zip ->
+            val names = zip.entries().asSequence().map { it.name }.toSet()
+            assertTrue("texts/languages.json" in names)
+            assertTrue("texts/en_US.lang" in names)
+            assertTrue("manifest.json" in names)
+            assertTrue("skins.json" in names)
+        }
+    }
+
+    @Test
+    fun syncManager_clearsOnlyAllowedCachesAndPreservesWorldsAndPacks() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sync = MinecraftSyncManager(context)
+        val fakeRoot = File(context.filesDir, "fake_mojang").apply { deleteRecursively(); mkdirs() }
+
+        val staleSkinCache = File(fakeRoot, "cache/skin_cache/old.bin").apply { parentFile?.mkdirs(); writeText("stale") }
+        val staleMarket = File(fakeRoot, "cache/marketplace/img.tmp").apply { parentFile?.mkdirs(); writeText("stale") }
+        val worldFile = File(fakeRoot, "minecraftWorlds/my_world/level.dat").apply { parentFile?.mkdirs(); writeText("world") }
+        val userPack = File(fakeRoot, "skin_packs/BlockCraft_Skins/manifest.json").apply { parentFile?.mkdirs(); writeText("pack") }
+        val resPack = File(fakeRoot, "resource_packs/my_rp/manifest.json").apply { parentFile?.mkdirs(); writeText("rp") }
+        val behPack = File(fakeRoot, "behavior_packs/my_bp/manifest.json").apply { parentFile?.mkdirs(); writeText("bp") }
+
+        val res = sync.clearStaleGameCaches(
+            preservedSkinCountProvider = { 5 },
+            customRootsOverride = listOf(fakeRoot)
+        )
+        assertTrue(res.deletedEntries >= 2)
+        assertEquals(5, res.preservedSkinCount)
+        assertFalse(staleSkinCache.exists())
+        assertFalse(staleMarket.exists())
+        assertTrue(worldFile.exists())
+        assertTrue(userPack.exists())
+        assertTrue(resPack.exists())
+        assertTrue(behPack.exists())
+    }
+
+    @Test
+    fun syncManager_syncsGamertagToBedrockAndJavaConfigsAndUsesExactXboxUrl() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sync = MinecraftSyncManager(context)
+        val fakeBedrock = File(context.filesDir, "fake_bedrock").apply { deleteRecursively(); mkdirs() }
+        val fakeJava = File(context.filesDir, "fake_java").apply { deleteRecursively(); mkdirs() }
+        File(fakeBedrock, "options.txt").writeText("gfx_vsync:1\nmp_username:OldName\n")
+
+        val res = sync.syncGamertagToGameConfigs(
+            gamertag = "EmeraldKing",
+            email = "player@example.com",
+            xboxLinkedGamertag = "EmeraldKing",
+            bedrockRootsOverride = listOf(fakeBedrock),
+            javaRootsOverride = listOf(fakeJava)
+        )
+        assertTrue(res.bedrockUpdatedDirectly)
+        assertTrue(res.javaUpdatedDirectly)
+
+        val optionsText = File(fakeBedrock, "options.txt").readText()
+        assertTrue(optionsText.contains("gfx_vsync:1"))
+        assertTrue(optionsText.contains("mp_username:EmeraldKing"))
+        assertFalse(optionsText.contains("mp_username:OldName"))
+
+        val javaProfile = File(fakeJava, "launcher_profiles.json").readText()
+        assertTrue(javaProfile.contains("\"displayName\": \"EmeraldKing\""))
+        assertEquals("https://social.xbox.com/changegamertag", MinecraftSyncManager.XBOX_CHANGE_GAMERTAG_URL)
     }
 }

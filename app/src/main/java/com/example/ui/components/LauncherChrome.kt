@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -357,6 +358,7 @@ fun GamerProfileSheet(
     onSaveOnly: (email: String, gamertag: String, xboxTag: String, linkXbox: Boolean) -> Unit,
     onSyncGamertagOnXbox: (String) -> Unit,
     onOpenXboxAccount: () -> Unit,
+    onExportActiveSkin: (() -> Unit)? = null,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -482,16 +484,36 @@ fun GamerProfileSheet(
                         }
                     }
                     Text(
-                        text = if (settings.isProfileConnected) {
-                            "${settings.gamerEmail} • ${if (settings.isXboxGamertagLinked) "Xbox: ${settings.xboxLinkedGamertag}" else "Local Profile"}"
-                        } else {
-                            "1-Tap Saved Email • Custom Gamertag • Zero Password"
+                        text = buildString {
+                            if (settings.isProfileConnected) {
+                                append(settings.gamerEmail)
+                                append(" • ")
+                                append(if (settings.isXboxGamertagLinked) "Xbox: ${settings.xboxLinkedGamertag}" else "Local Profile")
+                            } else {
+                                append("Signed Out • 1-Tap Email • Zero Password")
+                            }
+                            if (activeSkin != null) {
+                                append(" • Skin: ${activeSkin.name}")
+                            }
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (settings.isProfileConnected) EmeraldGlow else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (activeSkin != null && onExportActiveSkin != null) {
+                    OutlinedButton(
+                        onClick = { onExportActiveSkin() },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CyanAccent),
+                        modifier = Modifier.testTag("profile_export_skin_button")
+                    ) {
+                        Icon(Icons.Filled.UploadFile, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Export Skin", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = CyanAccent)
+                    }
                 }
 
                 FilledTonalButton(
@@ -597,14 +619,23 @@ fun GamerProfileSheet(
                 ) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
+                    val emailChanged = settings.isProfileConnected &&
+                        !emailInput.trim().equals(settings.gamerEmail.trim(), ignoreCase = true)
+                    val tagChanged = settings.isProfileConnected &&
+                        effectiveTag != settings.gamerTag.trim().ifBlank { settings.gamerEmail.substringBefore("@").take(16) }
+                    val launchLabel = when {
+                        !emailValid -> "ENTER EMAIL TO LAUNCH"
+                        emailChanged -> "SWITCH & LAUNCH AS $effectiveTag"
+                        tagChanged -> "SYNC & LAUNCH AS $effectiveTag"
+                        settings.isProfileConnected && installedInfo.isAnyInstalled -> "LAUNCH AS $effectiveTag"
+                        installedInfo.isAnyInstalled -> "SIGN IN & LAUNCH GAME"
+                        else -> "SAVE & LAUNCH MINECRAFT"
+                    }
                     Text(
-                        text = if (installedInfo.isAnyInstalled) {
-                            "SIGN IN & LAUNCH GAME"
-                        } else {
-                            "SAVE & LAUNCH MINECRAFT"
-                        },
+                        text = launchLabel,
                         fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

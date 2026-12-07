@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
             val selectionState by vm.selectionState.collectAsStateWithLifecycle()
             val addonValidation by vm.addonValidation.collectAsStateWithLifecycle()
             val isAddonExporting by vm.isAddonExporting.collectAsStateWithLifecycle()
+            val cacheStatusText by vm.cacheStatusText.collectAsStateWithLifecycle()
 
             var showVersionsSheet by remember { mutableStateOf(false) }
             var showProfileSheet by remember { mutableStateOf(false) }
@@ -296,6 +297,20 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 vm.recreateRequested.collect {
                     recreate()
+                }
+            }
+
+            val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                vm.onLegacyStoragePermissionResult(granted)
+            }
+
+            LaunchedEffect(Unit) {
+                vm.requestLegacyStoragePermission.collect {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                        legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
                 }
             }
 
@@ -460,6 +475,7 @@ class MainActivity : ComponentActivity() {
                                         gamerTag = settings.gamerTag,
                                         isProfileConnected = settings.isProfileConnected,
                                         isAnyModalOpen = showVersionsSheet || showProfileSheet || showExitDialog || importDialogResult != null,
+                                        cacheStatusText = cacheStatusText,
                                         onOpenProfile = { showProfileSheet = true },
                                         onLaunchMinecraft = { vm.launchMinecraft() },
                                         onOpenVersionPicker = { showVersionsSheet = true },
@@ -642,7 +658,11 @@ class MainActivity : ComponentActivity() {
                                         onSetThemeMode = vm::setThemeMode,
                                         onSetLanguage = vm::setLanguage,
                                         onSetShowGrid = vm::setShowEditorGrid,
-                                        onClearExportCache = vm::clearExportCache
+                                        onClearExportCache = vm::clearExportCache,
+                                        onSetAutoClearGameCache = vm::setAutoClearGameCache,
+                                        onClearGameSkinCacheNow = vm::clearGameSkinCacheNow,
+                                        onOpenGuidedCacheSettings = vm::openGuidedMinecraftCacheSettings,
+                                        cacheStatusText = cacheStatusText
                                     )
                                 }
                             }
@@ -715,6 +735,12 @@ class MainActivity : ComponentActivity() {
                             vm.openXboxChangeGamertagPortal(customTag)
                         },
                         onOpenXboxAccount = { vm.openXboxAccountManager() },
+                        onExportActiveSkin = {
+                            activeSkin?.let {
+                                showProfileSheet = false
+                                vm.importSkinToMinecraft(it, activePixels)
+                            }
+                        },
                         onSignOut = {
                             pickedEmailFromDevice = null
                             vm.signOutGamerProfile()
@@ -730,6 +756,7 @@ class MainActivity : ComponentActivity() {
                         onSavePngViaSaf = { savePngSafLauncher.launch("blockcraft_skin.png") },
                         onSaveMcPackViaSaf = { saveMcPackSafLauncher.launch(result.file.name) },
                         onInstallMinecraft = { vm.openMinecraftPlayStore() },
+                        onOpenGuidedCacheClear = { vm.openGuidedMinecraftCacheSettings() },
                         onDismiss = vm::dismissImportDialog
                     )
                 }

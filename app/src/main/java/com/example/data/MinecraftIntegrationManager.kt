@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.domain.model.MinecraftVersionTrack
 import com.example.domain.model.SavedSkin
@@ -42,7 +44,14 @@ data class McPackExportResult(
     val file: File,
     val contentUri: Uri,
     val launchedMinecraft: Boolean,
-    val statusMessage: String
+    val statusMessage: String,
+    val pngLocation: String? = null,
+    val pngScanConfirmed: Boolean = false,
+    val validationSummary: String? = null,
+    val directPackWritten: Boolean = false,
+    val cacheNote: String? = null,
+    val cacheDirectAccessBlocked: Boolean = false,
+    val updatedInPlace: Boolean = false
 )
 
 class MinecraftIntegrationManager(private val context: Context) {
@@ -147,15 +156,66 @@ class MinecraftIntegrationManager(private val context: Context) {
     }
 
     fun openXboxChangeGamertagPortal(): LaunchResult {
+        val uri = Uri.parse(MinecraftSyncManager.XBOX_CHANGE_GAMERTAG_URL)
+        // 1. Standard external browser intent (exact URL, zero extra path or tracking parameters)
+        val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openedStandard = runCatching {
+            context.startActivity(browserIntent)
+            true
+        }.getOrDefault(false)
+        if (openedStandard) return LaunchResult.OpenedPlayStore
+
+        // 2. Custom Tab-style fallback intent
+        val customTabIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtras(Bundle().apply {
+                putBinder("android.support.customtabs.extra.SESSION", null)
+            })
+        }
+        val openedCustomTab = runCatching {
+            context.startActivity(customTabIntent)
+            true
+        }.getOrDefault(false)
+        if (openedCustomTab) return LaunchResult.OpenedPlayStore
+
+        // 3. Clear error if no browser is installed
+        return LaunchResult.Error(
+            "No web browser installed. Open ${MinecraftSyncManager.XBOX_CHANGE_GAMERTAG_URL} in a browser to change your Xbox gamertag."
+        )
+    }
+
+    fun openMinecraftAppStorageSettings(
+        preferredTrack: MinecraftVersionTrack = MinecraftVersionTrack.OFFICIAL
+    ): LaunchResult {
+        val info = getInstalledMinecraftInfo()
+        val targetPkg = when {
+            preferredTrack == MinecraftVersionTrack.BETA && info.isBetaInstalled -> MINECRAFT_BETA_PACKAGE
+            info.isOfficialInstalled -> MINECRAFT_PACKAGE
+            info.isBetaInstalled -> MINECRAFT_BETA_PACKAGE
+            else -> return LaunchResult.Error("Minecraft is not installed on this device.")
+        }
         return try {
-            val webIntent = Intent(
-                Intent.ACTION_VIEW,
-                Uri.parse("https://social.xbox.com/changegamertag")
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$targetPkg")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(webIntent)
-            LaunchResult.OpenedPlayStore
+            context.startActivity(intent)
+            LaunchResult.Launched(targetPkg)
         } catch (e: Exception) {
-            openXboxAccountManager()
+            LaunchResult.Error("Could not open Minecraft App Info: ${e.localizedMessage}")
+        }
+    }
+
+    fun getDetectedVersionForTrack(preferredTrack: MinecraftVersionTrack = MinecraftVersionTrack.OFFICIAL): String? {
+        val info = getInstalledMinecraftInfo()
+        return when {
+            preferredTrack == MinecraftVersionTrack.BETA && info.isBetaInstalled -> info.betaVersionName
+            info.isOfficialInstalled -> info.officialVersionName
+            info.isBetaInstalled -> info.betaVersionName
+            else -> null
         }
     }
 
@@ -188,80 +248,17 @@ class MinecraftIntegrationManager(private val context: Context) {
     suspend fun createMcPack(
         skin: SavedSkin,
         pixels: IntArray,
-        exportsDir: File
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            exportsDir.mkdirs()
-            val safeBase = skin.name
-                .replace(Regex("[^A-Za-z0-9_-]"), "_")
-                .take(28)
-                .ifEmpty { "custom_skin" }
-            val outFile = File(exportsDir, "${safeBase}_${System.currentTimeMillis() % 10000}.mcpack")
-            val pngName = "${safeBase.lowercase()}.png"
-            val packKey = "blockcraft_${safeBase.lowercase()}"
-            val skinKey = "${packKey}_skin"
-
-            val manifestJson = JSONObject().apply {
-                put("format_version", 2)
-                put("header", JSONObject().apply {
-                    put("name", "pack.name")
-                    put("uuid", UUID.randomUUID().toString())
-                    put("version", JSONArray().apply { put(1); put(0); put(0) })
-                })
-                put("modules", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("type", "skin_pack")
-                        put("uuid", UUID.randomUUID().toString())
-                        put("version", JSONArray().apply { put(1); put(0); put(0) })
-                    })
-                })
-            }.toString(2)
-
-            val skinsJson = JSONObject().apply {
-                put("serialize_name", packKey)
-                put("localization_name", packKey)
-                put("skins", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("localization_name", skinKey)
-                        put("geometry", skin.modelType.bedrockGeometry)
-                        put("texture", pngName)
-                        put("type", "free")
-                    })
-                })
-            }.toString(2)
-
-            val langContent = buildString {
-                appendLine("skinpack.$packKey=${skin.name} Pack")
-                appendLine("skin.$packKey.$skinKey=${skin.name}")
-                appendLine("pack.name=${skin.name} (BlockCraft)")
-            }
-
-            val bmp = SkinPixelUtils.pixelsToBitmap(pixels)
-            val pngBytes = ByteArrayOutputStream().use { baos ->
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                baos.toByteArray()
-            }
-            bmp.recycle()
-
-            ZipOutputStream(FileOutputStream(outFile)).use { zip ->
-                zip.putNextEntry(ZipEntry("manifest.json"))
-                zip.write(manifestJson.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-
-                zip.putNextEntry(ZipEntry("skins.json"))
-                zip.write(skinsJson.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-
-                zip.putNextEntry(ZipEntry("texts/en_US.lang"))
-                zip.write(langContent.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-
-                zip.putNextEntry(ZipEntry(pngName))
-                zip.write(pngBytes)
-                zip.closeEntry()
-            }
-            outFile
-        }
+        exportsDir: File,
+        preferredTrack: MinecraftVersionTrack = MinecraftVersionTrack.OFFICIAL
+    ): Result<File> {
+        val syncManager = MinecraftSyncManager(context)
+        val detectedVersion = getDetectedVersionForTrack(preferredTrack)
+        return syncManager.buildOrUpdateBedrockSkinPack(
+            skin = skin,
+            pixels = pixels,
+            exportsDir = exportsDir,
+            detectedMinecraftVersion = detectedVersion
+        ).map { it.mcPackFile }
     }
 
     fun getShareUri(file: File): Uri {

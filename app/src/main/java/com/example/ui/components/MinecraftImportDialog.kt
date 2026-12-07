@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -36,6 +39,7 @@ fun MinecraftImportResultDialog(
     onSavePngViaSaf: () -> Unit,
     onSaveMcPackViaSaf: () -> Unit,
     onInstallMinecraft: () -> Unit,
+    onOpenGuidedCacheClear: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -54,11 +58,49 @@ fun MinecraftImportResultDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = result.statusMessage,
                     style = MaterialTheme.typography.bodyMedium
                 )
+                if (!result.validationSummary.isNullOrBlank() || !result.cacheNote.isNullOrBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            result.pngLocation?.let { loc ->
+                                Text(
+                                    text = "PNG: $loc ${if (result.pngScanConfirmed) "✓ Gallery synced" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            result.validationSummary?.let { summary ->
+                                Text(
+                                    text = "Pack Check: $summary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                            result.cacheNote?.let { note ->
+                                Text(
+                                    text = "Cache: $note",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                    }
+                }
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant
@@ -104,6 +146,18 @@ fun MinecraftImportResultDialog(
                         Icon(Icons.Filled.Share, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
                         Text("Save .png")
+                    }
+                }
+                if (result.cacheDirectAccessBlocked && isMinecraftInstalled && onOpenGuidedCacheClear != null) {
+                    OutlinedButton(
+                        onClick = onOpenGuidedCacheClear,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dialog_guided_cache_clear_button")
+                    ) {
+                        Icon(Icons.Filled.CleaningServices, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Minecraft Storage & Cache (Guided)")
                     }
                 }
                 if (!isMinecraftInstalled) {
