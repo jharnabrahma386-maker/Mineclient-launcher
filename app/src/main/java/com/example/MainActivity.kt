@@ -522,6 +522,8 @@ class MainActivity : ComponentActivity() {
                                         onSelectPos2 = { vm.selectPosition2() },
                                         onSelect3DArea = vm::select3DArea,
                                         onMarkArea = vm::markSelectedArea,
+                                        onToggleLock = vm::toggleSelectionLock,
+                                        onReselect = vm::reselectArea,
                                         onClearSelection = vm::clearSelection,
                                         onUndoSelection = vm::undoSelection,
                                         onRedoSelection = vm::redoSelection,

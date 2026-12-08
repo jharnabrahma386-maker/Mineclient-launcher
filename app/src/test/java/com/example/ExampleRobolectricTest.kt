@@ -450,4 +450,122 @@ class ExampleRobolectricTest {
         assertTrue(javaProfile.contains("\"displayName\": \"EmeraldKing\""))
         assertEquals("https://social.xbox.com/changegamertag", MinecraftSyncManager.XBOX_CHANGE_GAMERTAG_URL)
     }
+
+    @Test
+    fun chunkSelection_lockGuardsMutationsAndReselectStartsFromPlayerPos() {
+        val base = BlockSelectionState(playerPos = BlockPos(5, 70, -10))
+            .selectPosition1(BlockPos(0, 64, 0))
+            .selectPosition2(BlockPos(15, 75, 15))
+        assertEquals(0xFF00E5FF.toInt(), base.selectionColorHex)
+
+        val locked = base.toggleLock()
+        assertTrue(locked.isLocked)
+        assertEquals(base.pos1, locked.selectPosition1(BlockPos(99, 99, 99)).pos1)
+        assertEquals(base.pos2, locked.selectPosition2(BlockPos(99, 99, 99)).pos2)
+        assertEquals(base.pos1, locked.clearSelection().pos1)
+        assertEquals(base.pos1, locked.reselect().pos1)
+        assertEquals(base.pos1, locked.resetSelection().pos1)
+
+        val unlocked = locked.toggleLock()
+        assertFalse(unlocked.isLocked)
+        val reselected = unlocked.reselect()
+        assertEquals(BlockPos(5, 70, -10), reselected.pos1)
+        assertEquals(null, reselected.pos2)
+        assertFalse(reselected.isAreaSelected)
+    }
+
+    @Test
+    fun upgradedMcAddon_containsStableServerUiPerAxisColorsAndUniqueV4Uuids() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = BedrockAddonManager(context)
+        val outDir = File(context.filesDir, "test_addons_v110").apply { deleteRecursively(); mkdirs() }
+        val cfg = OverlayHudConfig(
+            showChunkBorders = true,
+            showChunkEdgeX = true,
+            showChunkEdgeZ = true,
+            showChunkHeightY = true,
+            show3DChunkGrid = true,
+            realTimeChunkUpdates = true,
+            chunkYMin = -32,
+            chunkYMax = 128,
+            ecoFriendlyMode = true
+        )
+        // Verify default axis colors
+        assertEquals(0xFF00E676.toInt(), cfg.chunkBorderColorHex) // X = Neon Green
+        assertEquals(0xFFFF1744.toInt(), cfg.chunkEdgeZColorHex)  // Z = Bright Red
+        assertEquals(0xFFFFEA00.toInt(), cfg.chunkEdgeYColorHex)  // Y = Yellow
+
+        val file = manager.buildMcAddonFile(
+            overlayConfig = cfg,
+            selectionColorHex = 0xFF00E5FF.toInt(),
+            selectionTransparency = 0.35f,
+            savedAreas = emptyList(),
+            outputDir = outDir
+        ).getOrThrow()
+
+        val report = manager.validateAddonArchive(file)
+        assertTrue("Expected valid upgraded .mcaddon: ${report.summary}", report.isValid)
+
+        ZipFile(file).use { zip ->
+            val bpManifest = zip.getInputStream(zip.getEntry("behavior_pack/manifest.json")).bufferedReader().readText()
+            val rpManifest = zip.getInputStream(zip.getEntry("resource_pack/manifest.json")).bufferedReader().readText()
+            val mainJs = zip.getInputStream(zip.getEntry("behavior_pack/scripts/main.js")).bufferedReader().readText()
+            val configJs = zip.getInputStream(zip.getEntry("behavior_pack/scripts/config.js")).bufferedReader().readText()
+
+            assertTrue(bpManifest.contains("\"@minecraft/server\""))
+            assertTrue(bpManifest.contains("\"1.17.0\""))
+            assertTrue(bpManifest.contains("\"@minecraft/server-ui\""))
+            assertTrue(bpManifest.contains("\"1.3.0\""))
+
+            assertTrue(mainJs.contains("ActionFormData"))
+            assertTrue(mainJs.contains("ModalFormData"))
+            assertTrue(mainJs.contains("getBlockFromViewDirection"))
+            assertTrue(mainJs.contains("playerInteractWithBlock"))
+
+            assertTrue(configJs.contains("showChunkEdgeX"))
+            assertTrue(configJs.contains("showChunkEdgeZ"))
+            assertTrue(configJs.contains("showChunkHeightY"))
+            assertTrue(configJs.contains("show3DChunkGrid"))
+            assertTrue(configJs.contains("realTimeChunkUpdates"))
+            assertTrue(configJs.contains("-32"))
+            assertTrue(configJs.contains("128"))
+            assertTrue(configJs.contains("chunkEdgeZColorRgba"))
+            assertTrue(configJs.contains("chunkEdgeYColorRgba"))
+
+            val uuidRegex = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+            val bpUuids = uuidRegex.findAll(bpManifest).map { it.value }.toList()
+            val rpUuids = uuidRegex.findAll(rpManifest).map { it.value }.toList()
+            assertTrue("Expected valid v4 UUIDs in BP manifest", bpUuids.size >= 3)
+            assertTrue("Expected valid v4 UUIDs in RP manifest", rpUuids.size >= 2)
+        }
+    }
+
+    @Test
+    fun settingsRepository_persistsPerAxisChunkBorderConfig() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository(context)
+        val cfg = OverlayHudConfig(
+            showChunkBorders = true,
+            showChunkEdgeX = false,
+            showChunkEdgeZ = true,
+            showChunkHeightY = false,
+            show3DChunkGrid = false,
+            realTimeChunkUpdates = false,
+            chunkYMin = -16,
+            chunkYMax = 192,
+            chunkEdgeZColorHex = 0xFFFF9100.toInt(),
+            chunkEdgeYColorHex = 0xFFFFFFFF.toInt()
+        )
+        repo.saveOverlayConfig(cfg)
+        val loaded = repo.settingsFlow.first().overlayConfig
+        assertFalse(loaded.showChunkEdgeX)
+        assertTrue(loaded.showChunkEdgeZ)
+        assertFalse(loaded.showChunkHeightY)
+        assertFalse(loaded.show3DChunkGrid)
+        assertFalse(loaded.realTimeChunkUpdates)
+        assertEquals(-16, loaded.chunkYMin)
+        assertEquals(192, loaded.chunkYMax)
+        assertEquals(0xFFFF9100.toInt(), loaded.chunkEdgeZColorHex)
+        assertEquals(0xFFFFFFFF.toInt(), loaded.chunkEdgeYColorHex)
+    }
 }

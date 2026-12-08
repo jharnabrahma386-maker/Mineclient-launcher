@@ -200,9 +200,18 @@ class SettingsRepository(private val context: Context) {
             put("targetFps", cfg.targetFps.coerceIn(60, 300))
             put("showFpsBadge", cfg.showFpsBadge)
             put("showChunkBorders", cfg.showChunkBorders)
+            put("showChunkEdgeX", cfg.showChunkEdgeX)
+            put("showChunkEdgeZ", cfg.showChunkEdgeZ)
+            put("showChunkHeightY", cfg.showChunkHeightY)
+            put("show3DChunkGrid", cfg.show3DChunkGrid)
+            put("realTimeChunkUpdates", cfg.realTimeChunkUpdates)
+            put("chunkYMin", cfg.chunkYMin.coerceIn(-64, 319))
+            put("chunkYMax", cfg.chunkYMax.coerceIn(-64, 319))
             put("showRegionGrid64", cfg.showRegionGrid64)
             put("showBlockGrid1x1", cfg.showBlockGrid1x1)
             put("chunkBorderColorHex", cfg.chunkBorderColorHex)
+            put("chunkEdgeZColorHex", cfg.chunkEdgeZColorHex)
+            put("chunkEdgeYColorHex", cfg.chunkEdgeYColorHex)
             put("regionBorderColorHex", cfg.regionBorderColorHex)
             put("blockGridColorHex", cfg.blockGridColorHex)
             put("borderThicknessDp", cfg.borderThicknessDp.toDouble())
@@ -284,9 +293,18 @@ class SettingsRepository(private val context: Context) {
                 targetFps = obj.optInt("targetFps", 80).coerceIn(60, 300),
                 showFpsBadge = obj.optBoolean("showFpsBadge", true),
                 showChunkBorders = obj.optBoolean("showChunkBorders", false),
+                showChunkEdgeX = obj.optBoolean("showChunkEdgeX", true),
+                showChunkEdgeZ = obj.optBoolean("showChunkEdgeZ", true),
+                showChunkHeightY = obj.optBoolean("showChunkHeightY", true),
+                show3DChunkGrid = obj.optBoolean("show3DChunkGrid", true),
+                realTimeChunkUpdates = obj.optBoolean("realTimeChunkUpdates", true),
+                chunkYMin = obj.optInt("chunkYMin", -64).coerceIn(-64, 319),
+                chunkYMax = obj.optInt("chunkYMax", 319).coerceIn(-64, 319),
                 showRegionGrid64 = obj.optBoolean("showRegionGrid64", false),
                 showBlockGrid1x1 = obj.optBoolean("showBlockGrid1x1", false),
                 chunkBorderColorHex = obj.optInt("chunkBorderColorHex", 0xFF00E676.toInt()),
+                chunkEdgeZColorHex = obj.optInt("chunkEdgeZColorHex", 0xFFFF1744.toInt()),
+                chunkEdgeYColorHex = obj.optInt("chunkEdgeYColorHex", 0xFFFFEA00.toInt()),
                 regionBorderColorHex = obj.optInt("regionBorderColorHex", 0xFFFFC107.toInt()),
                 blockGridColorHex = obj.optInt("blockGridColorHex", 0xFF00E5FF.toInt()),
                 borderThicknessDp = obj.optDouble("borderThicknessDp", 2.0).toFloat().coerceIn(1f, 6f),

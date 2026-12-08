@@ -202,7 +202,8 @@ data class BlockSelectionState(
     val isAreaSelected: Boolean = true,
     val isMarked: Boolean = false,
     val isVisible: Boolean = true,
-    val selectionColorHex: Int = 0xFF29B6F6.toInt(),
+    val isLocked: Boolean = false,
+    val selectionColorHex: Int = 0xFF00E5FF.toInt(),
     val selectionTransparency: Float = 0.35f,
     val undoStack: List<SelectionSnapshot> = emptyList(),
     val redoStack: List<SelectionSnapshot> = emptyList(),
@@ -216,21 +217,28 @@ data class BlockSelectionState(
         return (undoStack + snap).takeLast(30)
     }
 
-    fun selectPosition1(pos: BlockPos = playerPos): BlockSelectionState = copy(
-        pos1 = pos,
-        isAreaSelected = pos2 != null,
-        undoStack = pushUndo(),
-        redoStack = emptyList()
-    )
+    fun selectPosition1(pos: BlockPos = playerPos): BlockSelectionState {
+        if (isLocked) return this
+        return copy(
+            pos1 = pos,
+            isAreaSelected = pos2 != null,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
 
-    fun selectPosition2(pos: BlockPos = playerPos): BlockSelectionState = copy(
-        pos2 = pos,
-        isAreaSelected = pos1 != null,
-        undoStack = pushUndo(),
-        redoStack = emptyList()
-    )
+    fun selectPosition2(pos: BlockPos = playerPos): BlockSelectionState {
+        if (isLocked) return this
+        return copy(
+            pos2 = pos,
+            isAreaSelected = pos1 != null,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
 
     fun select3DArea(): BlockSelectionState {
+        if (isLocked) return this
         val p1 = pos1 ?: playerPos
         val p2 = pos2 ?: BlockPos(p1.x + 15, (p1.y + 11).coerceAtMost(BlockPos.WORLD_MAX_Y), p1.z + 15)
         return copy(
@@ -248,24 +256,45 @@ data class BlockSelectionState(
         return ensured.copy(isAreaSelected = true, isMarked = true, isVisible = true)
     }
 
-    fun clearSelection(): BlockSelectionState = copy(
-        pos1 = null,
-        pos2 = null,
-        isAreaSelected = false,
-        isMarked = false,
-        undoStack = pushUndo(),
-        redoStack = emptyList()
-    )
+    fun toggleLock(): BlockSelectionState = copy(isLocked = !isLocked)
 
-    fun resetSelection(): BlockSelectionState = copy(
-        pos1 = BlockPos(playerPos.chunkMinX, playerPos.y, playerPos.chunkMinZ),
-        pos2 = BlockPos(playerPos.chunkMaxX, (playerPos.y + 11).coerceAtMost(BlockPos.WORLD_MAX_Y), playerPos.chunkMaxZ),
-        isAreaSelected = true,
-        isMarked = false,
-        isVisible = true,
-        undoStack = pushUndo(),
-        redoStack = emptyList()
-    )
+    fun reselect(): BlockSelectionState {
+        if (isLocked) return this
+        return copy(
+            pos1 = playerPos,
+            pos2 = null,
+            isAreaSelected = false,
+            isMarked = false,
+            isVisible = true,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
+
+    fun clearSelection(): BlockSelectionState {
+        if (isLocked) return this
+        return copy(
+            pos1 = null,
+            pos2 = null,
+            isAreaSelected = false,
+            isMarked = false,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
+
+    fun resetSelection(): BlockSelectionState {
+        if (isLocked) return this
+        return copy(
+            pos1 = BlockPos(playerPos.chunkMinX, playerPos.y, playerPos.chunkMinZ),
+            pos2 = BlockPos(playerPos.chunkMaxX, (playerPos.y + 11).coerceAtMost(BlockPos.WORLD_MAX_Y), playerPos.chunkMaxZ),
+            isAreaSelected = true,
+            isMarked = false,
+            isVisible = true,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
 
     fun undo(): BlockSelectionState {
         val prev = undoStack.lastOrNull() ?: return this

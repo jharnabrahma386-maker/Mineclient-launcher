@@ -35,9 +35,18 @@ data class OverlayHudConfig(
     val showFpsBadge: Boolean = true,
     // Full World Chunk Border Visualization (16x16 True Chunks + Optional 64x64 Region + 1x1 Block Grid)
     val showChunkBorders: Boolean = false,
+    val showChunkEdgeX: Boolean = true,
+    val showChunkEdgeZ: Boolean = true,
+    val showChunkHeightY: Boolean = true,
+    val show3DChunkGrid: Boolean = true,
+    val realTimeChunkUpdates: Boolean = true,
+    val chunkYMin: Int = -64,
+    val chunkYMax: Int = 319,
     val showRegionGrid64: Boolean = false,
     val showBlockGrid1x1: Boolean = false,
-    val chunkBorderColorHex: Int = 0xFF00E676.toInt(),
+    val chunkBorderColorHex: Int = 0xFF00E676.toInt(),      // X Edge default: Neon Green
+    val chunkEdgeZColorHex: Int = 0xFFFF1744.toInt(),       // Z Edge default: Bright Red
+    val chunkEdgeYColorHex: Int = 0xFFFFEA00.toInt(),       // Y Height default: Yellow
     val regionBorderColorHex: Int = 0xFFFFC107.toInt(),
     val blockGridColorHex: Int = 0xFF00E5FF.toInt(),
     val borderThicknessDp: Float = 2.0f,
@@ -66,14 +75,14 @@ data class OverlayHudConfig(
         const val FPS_RECOMMENDED_FLOOR_MAX = 80
 
         val BORDER_COLOR_SWATCHES: List<Pair<String, Int>> = listOf(
-            "Emerald" to 0xFF00E676.toInt(),
-            "Gold" to 0xFFFFC107.toInt(),
+            "Neon Green" to 0xFF00E676.toInt(),
+            "Bright Red" to 0xFFFF1744.toInt(),
+            "Yellow" to 0xFFFFEA00.toInt(),
             "Cyan" to 0xFF00E5FF.toInt(),
-            "Rose" to 0xFFFF4081.toInt(),
+            "Gold" to 0xFFFFC107.toInt(),
             "Violet" to 0xFFB388FF.toInt(),
             "White" to 0xFFFFFFFF.toInt(),
-            "Orange" to 0xFFFF9100.toInt(),
-            "Lime" to 0xFFAEEA00.toInt()
+            "Orange" to 0xFFFF9100.toInt()
         )
 
         /**

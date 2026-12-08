@@ -37,6 +37,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Verified
@@ -121,6 +125,8 @@ fun ClientAddonHubScreen(
     onSelectPos2: () -> Unit,
     onSelect3DArea: () -> Unit,
     onMarkArea: () -> Unit,
+    onToggleLock: () -> Unit,
+    onReselect: () -> Unit,
     onClearSelection: () -> Unit,
     onUndoSelection: () -> Unit,
     onRedoSelection: () -> Unit,
@@ -160,12 +166,18 @@ fun ClientAddonHubScreen(
                 Icon(Icons.Filled.Extension, contentDescription = null, tint = EmeraldGlow)
                 Column {
                     Text(
+                        text = "Tools → World Tools → Chunk Border & Selection",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanAccent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
                         text = "Bedrock 1.26.66 Add-on & World Tools",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "True 16×16 Chunks • 64×64 (4×4 ch) Region • 3D Selection • Presets",
+                        text = "3D 16×16 Chunks • 64×64 Region • X/Z/Y Axes • Raycast Selection",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -231,9 +243,9 @@ fun ClientAddonHubScreen(
                                 color = GoldAccent
                             )
                             Text(
-                                text = "Y: ${BlockPos.WORLD_MIN_Y}..${BlockPos.WORLD_MAX_Y}",
+                                text = "Y: ${overlayConfig.chunkYMin}..${overlayConfig.chunkYMax}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8)
+                                color = Color(overlayConfig.chunkEdgeYColorHex)
                             )
                         }
                     }
@@ -336,6 +348,8 @@ fun ClientAddonHubScreen(
                             onSelectPos2 = onSelectPos2,
                             onSelect3DArea = onSelect3DArea,
                             onMarkArea = onMarkArea,
+                            onToggleLock = onToggleLock,
+                            onReselect = onReselect,
                             onClear = onClearSelection,
                             onUndo = onUndoSelection,
                             onRedo = onRedoSelection,
@@ -387,12 +401,12 @@ fun ClientAddonHubScreen(
             title = { Text("Add-on Installation & Activation (1.26.66)", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("1. Tap 'Install / Import Add-on' (or 'Save .mcaddon (Manual)' to save into Downloads).", style = MaterialTheme.typography.bodySmall)
-                    Text("2. Select official Minecraft Bedrock 1.26.66 to import BlockCraft_Builder_Tools_1_26_66.mcaddon.", style = MaterialTheme.typography.bodySmall)
+                    Text("1. Tap 'Install / Import Add-on' (also saves a copy to Downloads/BlockCraftAddons on Android 10+) or 'Save .mcaddon' to pick a folder.", style = MaterialTheme.typography.bodySmall)
+                    Text("2. Select official Minecraft Bedrock (1.26.66 / compatible) to import BlockCraft_Builder_Tools_1_26_66.mcaddon.", style = MaterialTheme.typography.bodySmall)
                     Text("3. Wait for BOTH Behavior Pack (BP) and Resource Pack (RP) 'Successfully imported' banners.", style = MaterialTheme.typography.bodySmall)
-                    Text("4. In your Minecraft World Settings → activate both Resource Pack & Behavior Pack (if prompted, enable Beta APIs under Experiments).", style = MaterialTheme.typography.bodySmall)
-                    Text("5. In-world controls: Sneak+Use Compass (toggle 16×16 chunks), Sneak+Use Wooden Axe (Pos 1), Use Wooden Axe (Pos 2), or type !bc help in chat.", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text("Note: On public servers, the server owner must install behavior packs; client overlays remain local HUD guides.", style = MaterialTheme.typography.labelSmall, color = GoldAccent)
+                    Text("4. In World Settings → enable BOTH the Behavior Pack AND the Resource Pack. Uses stable @minecraft/server 1.17.0 & @minecraft/server-ui 1.3.0 (no Beta APIs toggle required).", style = MaterialTheme.typography.bodySmall)
+                    Text("5. In-world controls: Use Compass (open touch menu), Sneak + Use Compass (quick-toggle Chunk Borders), Sneak + Use/Tap Wooden Axe (Point A via camera raycast), Use/Tap Wooden Axe (Point B), or chat !bc menu / !bc help.", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text("Script API Note: Minecraft Bedrock renders 3D chunk edges and selection boxes using custom particles rather than solid shader walls or raw screen-touch interception. Public servers require the server owner to install the Behavior Pack.", style = MaterialTheme.typography.labelSmall, color = GoldAccent)
                 }
             },
             confirmButton = {
@@ -538,23 +552,40 @@ private fun ChunkRegionMapCanvas(
             }
         }
 
-        // True 16x16 Chunk Borders across the 4x4 chunk area
+        // True 16x16 Chunk Borders across the 4x4 chunk area with per-axis X / Z / Y colors
         val chunkStroke = overlayConfig.borderThicknessDp.coerceIn(1f, 5f)
         if (overlayConfig.showChunkBorders) {
-            val chColor = Color(overlayConfig.chunkBorderColorHex)
+            val xColor = Color(overlayConfig.chunkBorderColorHex) // Default: Neon Green (#00E676)
+            val zColor = Color(overlayConfig.chunkEdgeZColorHex)  // Default: Bright Red (#FF1744)
+            val yColor = Color(overlayConfig.chunkEdgeYColorHex)  // Default: Yellow (#FFEA00)
             val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
             for (c in 0..4) {
                 val p = c * chunkPx
-                drawLine(chColor.copy(alpha = 0.6f), Offset(p, 0f), Offset(p, size.height), chunkStroke, pathEffect = dash)
-                drawLine(chColor.copy(alpha = 0.6f), Offset(0f, p), Offset(size.width, p), chunkStroke, pathEffect = dash)
+                if (overlayConfig.showChunkEdgeZ) {
+                    drawLine(zColor.copy(alpha = 0.55f), Offset(p, 0f), Offset(p, size.height), chunkStroke, pathEffect = dash)
+                }
+                if (overlayConfig.showChunkEdgeX) {
+                    drawLine(xColor.copy(alpha = 0.55f), Offset(0f, p), Offset(size.width, p), chunkStroke, pathEffect = dash)
+                }
             }
-            // Active chunk solid border + vertical column corner dots (Y -64..319)
-            drawRect(chColor, Offset(activeChLeft, activeChTop), Size(chunkPx, chunkPx), style = Stroke(chunkStroke * 1.4f))
-            val r = 3.5f
-            drawCircle(chColor, r, Offset(activeChLeft, activeChTop))
-            drawCircle(chColor, r, Offset(activeChLeft + chunkPx, activeChTop))
-            drawCircle(chColor, r, Offset(activeChLeft, activeChTop + chunkPx))
-            drawCircle(chColor, r, Offset(activeChLeft + chunkPx, activeChTop + chunkPx))
+            // Active chunk solid per-axis borders
+            val activeStroke = chunkStroke * 1.45f
+            if (overlayConfig.showChunkEdgeX) {
+                drawLine(xColor, Offset(activeChLeft, activeChTop), Offset(activeChLeft + chunkPx, activeChTop), activeStroke)
+                drawLine(xColor, Offset(activeChLeft, activeChTop + chunkPx), Offset(activeChLeft + chunkPx, activeChTop + chunkPx), activeStroke)
+            }
+            if (overlayConfig.showChunkEdgeZ) {
+                drawLine(zColor, Offset(activeChLeft, activeChTop), Offset(activeChLeft, activeChTop + chunkPx), activeStroke)
+                drawLine(zColor, Offset(activeChLeft + chunkPx, activeChTop), Offset(activeChLeft + chunkPx, activeChTop + chunkPx), activeStroke)
+            }
+            // Vertical Y corner columns (Y min..max)
+            if (overlayConfig.showChunkHeightY) {
+                val r = 4.0f
+                drawCircle(yColor, r, Offset(activeChLeft, activeChTop))
+                drawCircle(yColor, r, Offset(activeChLeft + chunkPx, activeChTop))
+                drawCircle(yColor, r, Offset(activeChLeft, activeChTop + chunkPx))
+                drawCircle(yColor, r, Offset(activeChLeft + chunkPx, activeChTop + chunkPx))
+            }
         }
 
         // Optional 64x64 (4x4 Chunk) Region macro border
@@ -637,10 +668,28 @@ private fun AddonInstallerPane(
                 }
             }
             Text(
-                text = "Bundles genuine Behavior Pack (@minecraft/server Script API) + Resource Pack (custom chunk/region/block/selection particles) with your current colors, Eco Mode & saved areas baked in.",
+                text = "Bundles verified Behavior Pack (@minecraft/server 1.17.0 + @minecraft/server-ui 1.3.0) + Resource Pack (custom Molang-colored particles) with your X/Z/Y colors, Y-range, Performance Mode & saved areas baked in. Enable BOTH BP & RP in World Settings.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = GoldAccent.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(Icons.Filled.Info, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Bedrock Script API renders 3D chunk edges & selection boxes using lightweight particles (not solid shader walls) and uses Compass/Axe interactions instead of raw screen-touch interception.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
             // Primary 3 required Add-on actions (NO "Open Minecraft" button)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -780,11 +829,70 @@ private fun ChunkBorderSettingsPane(
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Full World Chunk Borders (16×16 + 64×64)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
-            SimpleSwitchRow("16×16 True Chunk Borders (Primary)", "floor(X/16), floor(Z/16) • Full vertical Y -64..319", config.showChunkBorders, "chunk_16_toggle") {
+            SimpleSwitchRow("16×16 True Chunk Borders (Primary)", "floor(X/16), floor(Z/16) • Inclusive bounds [cx*16, cx*16+15]", config.showChunkBorders, "chunk_16_toggle") {
                 onUpdate { c -> c.copy(showChunkBorders = it) }
             }
-            ColorSwatchRow("16×16 Chunk Border Color", config.chunkBorderColorHex) { hex ->
+            SimpleSwitchRow("X-Axis Chunk Edges (North/South)", "Default: Neon Green (#00E676)", config.showChunkEdgeX, "chunk_edge_x_toggle") {
+                onUpdate { c -> c.copy(showChunkEdgeX = it) }
+            }
+            ColorSwatchRow("X-Axis Edge Color (Neon Green default)", config.chunkBorderColorHex) { hex ->
                 onUpdate { it.copy(chunkBorderColorHex = hex) }
+            }
+
+            SimpleSwitchRow("Z-Axis Chunk Edges (East/West)", "Default: Bright Red (#FF1744)", config.showChunkEdgeZ, "chunk_edge_z_toggle") {
+                onUpdate { c -> c.copy(showChunkEdgeZ = it) }
+            }
+            ColorSwatchRow("Z-Axis Edge Color (Bright Red default)", config.chunkEdgeZColorHex) { hex ->
+                onUpdate { it.copy(chunkEdgeZColorHex = hex) }
+            }
+
+            SimpleSwitchRow("Y-Axis Vertical Columns", "Default: Yellow (#FFEA00)", config.showChunkHeightY, "chunk_edge_y_toggle") {
+                onUpdate { c -> c.copy(showChunkHeightY = it) }
+            }
+            ColorSwatchRow("Y-Axis Height Color (Yellow default)", config.chunkEdgeYColorHex) { hex ->
+                onUpdate { it.copy(chunkEdgeYColorHex = hex) }
+            }
+
+            SimpleSwitchRow("3D Chunk Grid Layers", "Stacked horizontal particle rings inside Y range", config.show3DChunkGrid, "chunk_3d_grid_toggle") {
+                onUpdate { c -> c.copy(show3DChunkGrid = it) }
+            }
+            SimpleSwitchRow("Real-Time Chunk Updates", "Auto-refresh particle borders as you cross chunk edges", config.realTimeChunkUpdates, "chunk_realtime_toggle") {
+                onUpdate { c -> c.copy(realTimeChunkUpdates = it) }
+            }
+            SimpleSwitchRow("Performance Mode (Eco)", "Reduces particle density & tick rate for low-end devices", config.ecoFriendlyMode, "chunk_perf_mode_toggle") {
+                onUpdate { c -> c.copy(ecoFriendlyMode = it) }
+            }
+
+            Text(
+                text = "Y-Height Range: ${config.chunkYMin} to ${config.chunkYMax} (${config.chunkYMax - config.chunkYMin + 1} blocks)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Min Y: ${config.chunkYMin}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Slider(
+                        value = config.chunkYMin.toFloat(),
+                        onValueChange = { v ->
+                            val nextMin = v.roundToInt().coerceIn(BlockPos.WORLD_MIN_Y, config.chunkYMax)
+                            onUpdate { it.copy(chunkYMin = nextMin) }
+                        },
+                        valueRange = BlockPos.WORLD_MIN_Y.toFloat()..BlockPos.WORLD_MAX_Y.toFloat(),
+                        modifier = Modifier.testTag("chunk_ymin_slider")
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Max Y: ${config.chunkYMax}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Slider(
+                        value = config.chunkYMax.toFloat(),
+                        onValueChange = { v ->
+                            val nextMax = v.roundToInt().coerceIn(config.chunkYMin, BlockPos.WORLD_MAX_Y)
+                            onUpdate { it.copy(chunkYMax = nextMax) }
+                        },
+                        valueRange = BlockPos.WORLD_MIN_Y.toFloat()..BlockPos.WORLD_MAX_Y.toFloat(),
+                        modifier = Modifier.testTag("chunk_ymax_slider")
+                    )
+                }
             }
 
             SimpleSwitchRow("64×64 Region Grid (4×4 Chunks)", "Optional macro-grid via floor(X/64), floor(Z/64)", config.showRegionGrid64, "region_64_toggle") {
@@ -826,6 +934,8 @@ private fun BlockSelectionPane(
     onSelectPos2: () -> Unit,
     onSelect3DArea: () -> Unit,
     onMarkArea: () -> Unit,
+    onToggleLock: () -> Unit,
+    onReselect: () -> Unit,
     onClear: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -844,23 +954,54 @@ private fun BlockSelectionPane(
         border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("3D Block Selection System (13 Actions)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("3D Block Selection System", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (selection.isLocked) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = GoldAccent.copy(alpha = 0.18f)) {
+                        Text(
+                            text = "LOCKED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GoldAccent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
 
-            // All 13 requested functional buttons
+            // Functional selection buttons (preserving all existing testTags + Lock/Unlock & Reselect)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = onSelectPos1, modifier = Modifier.testTag("btn_select_pos1")) {
+                Button(onClick = onSelectPos1, enabled = !selection.isLocked, modifier = Modifier.testTag("btn_select_pos1")) {
                     Text("Select Position 1", style = MaterialTheme.typography.labelSmall)
                 }
-                Button(onClick = onSelectPos2, modifier = Modifier.testTag("btn_select_pos2")) {
+                Button(onClick = onSelectPos2, enabled = !selection.isLocked, modifier = Modifier.testTag("btn_select_pos2")) {
                     Text("Select Position 2", style = MaterialTheme.typography.labelSmall)
                 }
-                OutlinedButton(onClick = onSelect3DArea, modifier = Modifier.testTag("btn_select_3d_area")) {
+                OutlinedButton(onClick = onSelect3DArea, enabled = !selection.isLocked, modifier = Modifier.testTag("btn_select_3d_area")) {
                     Text("Select 3D Area", style = MaterialTheme.typography.labelSmall)
                 }
                 OutlinedButton(onClick = onMarkArea, modifier = Modifier.testTag("btn_mark_area")) {
                     Text("Mark Area", style = MaterialTheme.typography.labelSmall)
                 }
-                OutlinedButton(onClick = onClear, modifier = Modifier.testTag("btn_clear_selection")) {
+                OutlinedButton(onClick = onToggleLock, modifier = Modifier.testTag("btn_toggle_lock_selection")) {
+                    Icon(
+                        if (selection.isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(if (selection.isLocked) "Unlock" else "Lock", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(onClick = onReselect, enabled = !selection.isLocked, modifier = Modifier.testTag("btn_reselect_area")) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Reselect", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(onClick = onClear, enabled = !selection.isLocked, modifier = Modifier.testTag("btn_clear_selection")) {
                     Text("Clear Selection", style = MaterialTheme.typography.labelSmall)
                 }
                 OutlinedButton(onClick = onUndo, enabled = selection.undoStack.isNotEmpty(), modifier = Modifier.testTag("btn_undo_selection")) {

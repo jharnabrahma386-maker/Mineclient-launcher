@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -7,6 +8,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.SavedBuildingArea
@@ -113,6 +117,7 @@ class BedrockAddonManager(private val context: Context) {
             ).getOrThrow()
 
             val validation = validateAddonArchive(file)
+            val mediaStoreLocation = saveCopyToPublicDownloads(file)
             val contentUri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -156,10 +161,11 @@ class BedrockAddonManager(private val context: Context) {
                 runCatching { context.startActivity(chooser) }
             }
 
+            val savedNote = if (mediaStoreLocation != null) " Saved copy in $mediaStoreLocation." else ""
             val message = if (launchedDirect) {
-                "Sent $ADDON_FILE_NAME to Minecraft. Wait for Minecraft's 'Import Successful' banner, then confirm status."
+                "Sent $ADDON_FILE_NAME to Minecraft.$savedNote Enable BOTH Behavior Pack & Resource Pack in World Settings."
             } else {
-                "Exported $ADDON_FILE_NAME (${file.length() / 1024} KB). Pick Minecraft in the chooser or use 'Save .mcaddon (Manual)'."
+                "Exported $ADDON_FILE_NAME (${file.length() / 1024} KB).$savedNote Pick Minecraft to import or tap 'Save .mcaddon'."
             }
 
             AddonExportResult(
@@ -170,6 +176,27 @@ class BedrockAddonManager(private val context: Context) {
                 statusMessage = message
             )
         }
+    }
+
+    private fun saveCopyToPublicDownloads(sourceFile: File): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val relPath = "${Environment.DIRECTORY_DOWNLOADS}/BlockCraftAddons"
+        return runCatching {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, sourceFile.name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            resolver.openOutputStream(uri, "w")?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out) }
+                out.flush()
+            } ?: return null
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            "$relPath/${sourceFile.name}"
+        }.getOrNull()
     }
 
     suspend fun copyAddonToUri(sourceFile: File, destUri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
@@ -220,20 +247,32 @@ class BedrockAddonManager(private val context: Context) {
                 val bpDeps = bpJson.getJSONArray("dependencies")
                 val rpDeps = rpJson.getJSONArray("dependencies")
                 val bpLinksRp = (0 until bpDeps.length()).any { bpDeps.getJSONObject(it).optString("uuid") == rpUuid }
-                val bpHasScriptApi = (0 until bpDeps.length()).any { bpDeps.getJSONObject(it).optString("module_name") == "@minecraft/server" }
+                val bpHasServerApi = (0 until bpDeps.length()).any { bpDeps.getJSONObject(it).optString("module_name") == "@minecraft/server" }
+                val bpHasServerUiApi = (0 until bpDeps.length()).any { bpDeps.getJSONObject(it).optString("module_name") == "@minecraft/server-ui" }
                 val rpLinksBp = (0 until rpDeps.length()).any { rpDeps.getJSONObject(it).optString("uuid") == bpUuid }
+
+                val uuidList = buildList {
+                    add(bpUuid)
+                    add(rpUuid)
+                    val bpMods = bpJson.getJSONArray("modules")
+                    for (i in 0 until bpMods.length()) add(bpMods.getJSONObject(i).getString("uuid"))
+                    val rpMods = rpJson.getJSONArray("modules")
+                    for (i in 0 until rpMods.length()) add(rpMods.getJSONObject(i).getString("uuid"))
+                }
+                val v4Regex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
+                val allUniqueV4 = uuidList.size == uuidList.toSet().size && uuidList.all { v4Regex.matches(it) }
 
                 val ok = bpJson.optInt("format_version") == 2 &&
                     rpJson.optInt("format_version") == 2 &&
-                    bpLinksRp && rpLinksBp && bpHasScriptApi &&
+                    bpLinksRp && rpLinksBp && bpHasServerApi && bpHasServerUiApi && allUniqueV4 &&
                     bpEngine == TARGET_ENGINE_VERSION && rpEngine == TARGET_ENGINE_VERSION
 
                 AddonValidationReport(
                     isValid = ok,
                     summary = if (ok) {
-                        "Valid Bedrock $bpEngine .mcaddon (${entries.size} files, BP+RP linked, @minecraft/server ready)"
+                        "Valid Bedrock $bpEngine .mcaddon (${entries.size} files, BP+RP linked, @minecraft/server 1.17.0 & server-ui 1.3.0)"
                     } else {
-                        "Manifest dependency or engine version mismatch (BP=$bpEngine, RP=$rpEngine)"
+                        "Manifest dependency, UUID v4, or engine version mismatch (BP=$bpEngine, RP=$rpEngine)"
                     },
                     bpUuid = bpUuid,
                     rpUuid = rpUuid,
@@ -262,15 +301,26 @@ class BedrockAddonManager(private val context: Context) {
                 }
             )
         }
+        val safeYMin = overlayConfig.chunkYMin.coerceIn(-64, 319)
+        val safeYMax = overlayConfig.chunkYMax.coerceIn(safeYMin, 319)
         return """
             export const DEFAULT_CONFIG = {
               showChunkBorders: ${overlayConfig.showChunkBorders},
+              showChunkEdgeX: ${overlayConfig.showChunkEdgeX},
+              showChunkEdgeZ: ${overlayConfig.showChunkEdgeZ},
+              showChunkHeightY: ${overlayConfig.showChunkHeightY},
+              show3DChunkGrid: ${overlayConfig.show3DChunkGrid},
+              realTimeChunkUpdates: ${overlayConfig.realTimeChunkUpdates},
+              chunkYMin: $safeYMin,
+              chunkYMax: $safeYMax,
               showRegionGrid64: ${overlayConfig.showRegionGrid64},
               showBlockGrid1x1: ${overlayConfig.showBlockGrid1x1},
               showCoordinatesHud: ${overlayConfig.showCoordinatesHud},
               showBlockCountHud: ${overlayConfig.showBlockCountHud},
               ecoFriendlyMode: ${overlayConfig.ecoFriendlyMode},
               chunkColorRgba: ${colorToRgbaJs(overlayConfig.chunkBorderColorHex, 1.0f)},
+              chunkEdgeZColorRgba: ${colorToRgbaJs(overlayConfig.chunkEdgeZColorHex, 1.0f)},
+              chunkEdgeYColorRgba: ${colorToRgbaJs(overlayConfig.chunkEdgeYColorHex, 1.0f)},
               regionColorRgba: ${colorToRgbaJs(overlayConfig.regionBorderColorHex, 1.0f)},
               blockGridColorRgba: ${colorToRgbaJs(overlayConfig.blockGridColorHex, 0.85f)},
               selectionColorRgba: ${colorToRgbaJs(selectionColorHex, (1f - selectionTransparency).coerceIn(0.35f, 1.0f))}

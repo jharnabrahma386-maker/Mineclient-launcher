@@ -412,16 +412,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectPosition1(pos: BlockPos? = null) {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to modify Position 1.")
+            return
+        }
         mutateSelection { it.selectPosition1(pos ?: it.playerPos) }
         emitMessage("Position 1 set to ${_selectionState.value.pos1?.formatted()}")
     }
 
     fun selectPosition2(pos: BlockPos? = null) {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to modify Position 2.")
+            return
+        }
         mutateSelection { it.selectPosition2(pos ?: it.playerPos) }
         emitMessage("Position 2 set to ${_selectionState.value.pos2?.formatted()}")
     }
 
     fun select3DArea() {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to change the area.")
+            return
+        }
         mutateSelection { it.select3DArea() }
         val m = _selectionState.value.measurement
         emitMessage("Selected 3D area: ${m?.widthX}×${m?.lengthZ}×${m?.heightY} (${m?.totalSelectedBlocks} blocks)")
@@ -432,12 +444,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitMessage("3D area marked.")
     }
 
+    fun toggleSelectionLock() {
+        mutateSelection { it.toggleLock() }
+        emitMessage(
+            if (_selectionState.value.isLocked) "Selection locked (protected from accidental edits)."
+            else "Selection unlocked."
+        )
+    }
+
+    fun reselectArea() {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to reselect.")
+            return
+        }
+        mutateSelection { it.reselect() }
+        emitMessage("Reselecting: Position 1 set to ${_selectionState.value.pos1?.formatted()}. Pick Position 2.")
+    }
+
     fun clearSelection() {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to clear.")
+            return
+        }
         mutateSelection { it.clearSelection() }
         emitMessage("Selection cleared.")
     }
 
     fun resetSelection() {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to reset.")
+            return
+        }
         mutateSelection { it.resetSelection() }
         emitMessage("Selection reset to active 16×16 chunk.")
     }
