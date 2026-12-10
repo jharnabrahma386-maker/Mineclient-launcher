@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RectF
@@ -46,7 +45,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 object OverlayStateBus {
@@ -389,7 +387,6 @@ class OverlayHudService : Service() {
             val parts = mutableListOf("BC")
             if (cfg.showFpsBadge) parts.add("${snap.measuredFps} FPS (T:${cfg.targetFps})")
             if (cfg.ecoFriendlyMode) parts.add("ECO")
-            if (cfg.showChunkBorders) parts.add("16×16")
             if (cfg.customControlsEnabled) parts.add(if (cfg.replaceDefaultButtons) "HUD:REPL" else "CTRL")
             text = parts.joinToString(" • ")
             (background as? GradientDrawable)?.setStroke(
@@ -451,17 +448,6 @@ class OverlayHudService : Service() {
         }
 
         addHeader("BLOCKCRAFT HUD • ${snap.displayMaxHz}Hz PANEL")
-
-        // Chunk Border section
-        addToggle("Chunk Border (16×16)", cfg.showChunkBorders, cfg.chunkBorderColorHex) {
-            OverlayStateBus.updateConfig(cfg.copy(showChunkBorders = !cfg.showChunkBorders))
-        }
-        addToggle("64×64 Region Grid", cfg.showRegionGrid64, cfg.regionBorderColorHex) {
-            OverlayStateBus.updateConfig(cfg.copy(showRegionGrid64 = !cfg.showRegionGrid64))
-        }
-        addToggle("1×1 Block Grid", cfg.showBlockGrid1x1, cfg.blockGridColorHex) {
-            OverlayStateBus.updateConfig(cfg.copy(showBlockGrid1x1 = !cfg.showBlockGrid1x1))
-        }
 
         addHeader("CIRCULAR CUSTOM CONTROLS")
         addToggle("Custom Controls", cfg.customControlsEnabled) {
@@ -591,7 +577,7 @@ class OverlayHudService : Service() {
                 "BlockCraft Floating HUD",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active floating chunk guide, crosshair, and circular controls overlay."
+                description = "Active floating coordinates, crosshair, and circular controls overlay."
             }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
@@ -611,7 +597,7 @@ class OverlayHudService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("BlockCraft HUD Active")
-            .setContentText("Tap the floating 'BC' pill to toggle Chunk Borders, Eco Mode & Controls.")
+            .setContentText("Tap the floating 'BC' pill to toggle Eco Mode, Crosshair & Custom Controls.")
             .setOngoing(true)
             .setContentIntent(openApp)
             .addAction(0, "Close HUD", stopIntent)
@@ -752,89 +738,20 @@ private class OverlayVisualCanvasView(
 
         val opacityAlpha = (config.hudOpacity * 255f).roundToInt().coerceIn(45, 255)
 
-        // 1. True Full-Scale Chunk Borders (16x16), Optional 64x64 (4x4 Chunk) Region Grid, & 1x1 Block Grid
-        if (config.showChunkBorders || config.showRegionGrid64 || config.showBlockGrid1x1) {
-            drawAlignedChunkGuides(canvas, w, h, opacityAlpha)
-        }
-
-        // 2. Coordinates & Selection Block Count HUD Strip
+        // 1. Coordinates & Selection Block Count HUD Strip (no 2D chunk visuals float on screen;
+        //    all chunk borders & selections render strictly in real 3D world space via the Bedrock add-on)
         if (config.showCoordinatesHud) {
             drawCoordsStrip(canvas, w, opacityAlpha)
         }
 
-        // 3. Center Crosshair
+        // 2. Center Crosshair
         if (config.showCrosshair) {
             drawCrosshair(canvas, w / 2f, h / 2f, opacityAlpha)
         }
 
-        // 4. Circular Custom Controls (গোল গোল বাটন)
+        // 3. Circular Custom Controls (গোল গোল বাটন)
         if (config.customControlsEnabled) {
             drawCircularControls(canvas, w, h)
-        }
-    }
-
-    private fun drawAlignedChunkGuides(canvas: Canvas, w: Float, h: Float, opacityAlpha: Int) {
-        // Properly sized, aligned full-screen guide centered on active 16x16 chunk inside a 4x4 chunk (64x64) region
-        val regionSizePx = min(w * 0.86f, h * 0.86f)
-        val chunkSizePx = regionSizePx / 4f
-        val blockSizePx = chunkSizePx / 16f
-        val left = (w - regionSizePx) / 2f
-        val top = (h - regionSizePx) / 2f
-        val baseStroke = dpF(config.borderThicknessDp)
-
-        val activeChunkLeft = left + chunkSizePx * selection.playerPos.regionLocalChunkX
-        val activeChunkTop = top + chunkSizePx * selection.playerPos.regionLocalChunkZ
-
-        // 1x1 Block grid inside the active 16x16 chunk
-        if (config.showBlockGrid1x1) {
-            strokePaint.color = withAlpha(config.blockGridColorHex, (opacityAlpha * 0.45f).roundToInt())
-            strokePaint.strokeWidth = dpF(0.75f)
-            strokePaint.pathEffect = null
-            for (i in 1 until 16) {
-                val x = activeChunkLeft + i * blockSizePx
-                val y = activeChunkTop + i * blockSizePx
-                canvas.drawLine(x, activeChunkTop, x, activeChunkTop + chunkSizePx, strokePaint)
-                canvas.drawLine(activeChunkLeft, y, activeChunkLeft + chunkSizePx, y, strokePaint)
-            }
-        }
-
-        // True 16x16 Chunk borders across neighboring chunks + vertical column corner ticks (Y -64..319)
-        if (config.showChunkBorders) {
-            strokePaint.color = withAlpha(config.chunkBorderColorHex, (opacityAlpha * 0.65f).roundToInt())
-            strokePaint.strokeWidth = baseStroke
-            strokePaint.pathEffect = DashPathEffect(floatArrayOf(dpF(6f), dpF(4f)), 0f)
-            for (i in 0..4) {
-                val x = left + i * chunkSizePx
-                val y = top + i * chunkSizePx
-                canvas.drawLine(x, top, x, top + regionSizePx, strokePaint)
-                canvas.drawLine(left, y, left + regionSizePx, y, strokePaint)
-            }
-            // Active chunk solid highlight
-            strokePaint.pathEffect = null
-            strokePaint.color = withAlpha(config.chunkBorderColorHex, opacityAlpha)
-            strokePaint.strokeWidth = baseStroke * 1.35f
-            canvas.drawRect(
-                activeChunkLeft,
-                activeChunkTop,
-                activeChunkLeft + chunkSizePx,
-                activeChunkTop + chunkSizePx,
-                strokePaint
-            )
-            // Vertical column corner markers (full height Y -64..319 indicator)
-            fillPaint.color = withAlpha(config.chunkBorderColorHex, opacityAlpha)
-            val cornerR = dpF(3.5f)
-            canvas.drawCircle(activeChunkLeft, activeChunkTop, cornerR, fillPaint)
-            canvas.drawCircle(activeChunkLeft + chunkSizePx, activeChunkTop, cornerR, fillPaint)
-            canvas.drawCircle(activeChunkLeft, activeChunkTop + chunkSizePx, cornerR, fillPaint)
-            canvas.drawCircle(activeChunkLeft + chunkSizePx, activeChunkTop + chunkSizePx, cornerR, fillPaint)
-        }
-
-        // Optional 64x64 (4x4 Chunk) Region macro border
-        if (config.showRegionGrid64) {
-            strokePaint.pathEffect = null
-            strokePaint.color = withAlpha(config.regionBorderColorHex, opacityAlpha)
-            strokePaint.strokeWidth = baseStroke * 1.8f
-            canvas.drawRect(left, top, left + regionSizePx, top + regionSizePx, strokePaint)
         }
     }
 

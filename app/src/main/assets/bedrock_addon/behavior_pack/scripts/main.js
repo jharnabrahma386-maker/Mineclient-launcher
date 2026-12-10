@@ -18,14 +18,14 @@ const RAYCAST_MAX_DISTANCE = 24;
 const SAVED_AREAS_KEY = "blockcraft:saved_areas_v1";
 
 const COLOR_PALETTE = [
-  { name: "Neon Green", rgba: [0.0, 0.902, 0.463, 1.0] },
-  { name: "Bright Red", rgba: [1.0, 0.09, 0.267, 1.0] },
-  { name: "Yellow", rgba: [1.0, 0.918, 0.0, 1.0] },
-  { name: "Cyan", rgba: [0.0, 0.898, 1.0, 1.0] },
-  { name: "Gold", rgba: [1.0, 0.757, 0.027, 1.0] },
-  { name: "Violet", rgba: [0.702, 0.533, 1.0, 1.0] },
+  { name: "Neon Green", rgba: [0.0, 1.0, 0.42, 1.0] },
+  { name: "Bright Red", rgba: [1.0, 0.06, 0.18, 1.0] },
+  { name: "Yellow", rgba: [1.0, 0.94, 0.0, 1.0] },
+  { name: "Cyan", rgba: [0.0, 0.92, 1.0, 1.0] },
+  { name: "Gold", rgba: [1.0, 0.76, 0.02, 1.0] },
+  { name: "Violet", rgba: [0.70, 0.45, 1.0, 1.0] },
   { name: "White", rgba: [1.0, 1.0, 1.0, 1.0] },
-  { name: "Orange", rgba: [1.0, 0.569, 0.0, 1.0] }
+  { name: "Orange", rgba: [1.0, 0.50, 0.0, 1.0] }
 ];
 
 const PRESETS = {
@@ -181,10 +181,19 @@ function getChunkBounds(x, z) {
   const chunkX = floorDiv(x, CHUNK_SIZE);
   const chunkZ = floorDiv(z, CHUNK_SIZE);
   const minX = chunkX * CHUNK_SIZE;
-  const maxX = minX + CHUNK_SIZE - 1;
+  const maxX = minX + CHUNK_SIZE; // Geometric outer edge (spans full 16 blocks: [minX..minX+16])
   const minZ = chunkZ * CHUNK_SIZE;
-  const maxZ = minZ + CHUNK_SIZE - 1;
-  return { chunkX, chunkZ, minX, maxX, minZ, maxZ };
+  const maxZ = minZ + CHUNK_SIZE;
+  return {
+    chunkX,
+    chunkZ,
+    minX,
+    maxX,
+    maxBlockX: minX + CHUNK_SIZE - 1,
+    minZ,
+    maxZ,
+    maxBlockZ: minZ + CHUNK_SIZE - 1
+  };
 }
 
 // Camera direction raycasting with full null/undefined safety
@@ -245,62 +254,120 @@ function safeSpawnParticle(dimension, id, loc, molang) {
   }
 }
 
+function spawnLineX(dim, id, x0, x1, y, z, step, molang, thicken) {
+  for (let x = x0; x <= x1 + 0.001; x += step) {
+    const cx = x > x1 ? x1 : x;
+    safeSpawnParticle(dim, id, { x: cx, y, z }, molang);
+    if (thicken) {
+      safeSpawnParticle(dim, id, { x: cx, y: y + 0.07, z }, molang);
+    }
+  }
+}
+
+function spawnLineZ(dim, id, x, y, z0, z1, step, molang, thicken) {
+  for (let z = z0; z <= z1 + 0.001; z += step) {
+    const cz = z > z1 ? z1 : z;
+    safeSpawnParticle(dim, id, { x, y, z: cz }, molang);
+    if (thicken) {
+      safeSpawnParticle(dim, id, { x, y: y + 0.07, z: cz }, molang);
+    }
+  }
+}
+
+function spawnColumnY(dim, id, x, y0, y1, z, step, molang, thicken) {
+  for (let y = y0; y <= y1 + 0.001; y += step) {
+    const cy = y > y1 ? y1 : y;
+    safeSpawnParticle(dim, id, { x, y: cy, z }, molang);
+    if (thicken) {
+      safeSpawnParticle(dim, id, { x: x + 0.06, y: cy, z: z + 0.06 }, molang);
+    }
+  }
+}
+
+function buildRowLevels(yStart, yEnd, anchorY, rowStep, show3DGrid, eco) {
+  const levels = [];
+  const addUnique = (val) => {
+    const clamped = Math.max(yStart, Math.min(yEnd, val));
+    if (!levels.some((existing) => Math.abs(existing - clamped) < 0.75)) {
+      levels.push(clamped);
+    }
+  };
+
+  addUnique(anchorY);
+  if (!show3DGrid) {
+    if (yEnd - yStart >= 2) {
+      addUnique(Math.min(yEnd, anchorY + (eco ? 4 : 6)));
+    }
+    return levels;
+  }
+
+  if (!eco && yEnd - yStart >= 2) {
+    addUnique(anchorY + 2);
+  }
+  const firstTier = Math.ceil(yStart / rowStep) * rowStep;
+  for (let ly = firstTier; ly <= yEnd + 0.001; ly += rowStep) {
+    addUnique(ly + 0.05);
+  }
+  addUnique(yEnd);
+  return levels;
+}
+
+// 4-edge wall-like connected columns & rows in real 3D world space (0.2 tight step when Performance Mode OFF)
 function renderChunkBorders(player, bx, by, bz, state) {
   const dim = player.dimension;
-  const cx = floorDiv(bx, CHUNK_SIZE);
-  const cz = floorDiv(bz, CHUNK_SIZE);
+  const cb = getChunkBounds(bx, bz); // Math.floor(coord / 16) * 16 (negative-safe)
+  const minX = cb.minX;
+  const maxX = cb.maxX; // minX + 16
+  const minZ = cb.minZ;
+  const maxZ = cb.maxZ; // minZ + 16
+
   const eco = state.ecoMode;
-  const radius = eco ? 0 : 1;
-  const stepXZ = eco ? 2 : 1;
-  const windowDown = eco ? 8 : 16;
-  const windowUp = eco ? 12 : 24;
-  const yStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - windowDown));
-  const yEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + windowUp));
-  const yStep = eco ? 4 : 2;
-  const ringY = clampY(by) + 0.15;
+  const lineStep = eco ? 0.75 : 0.2;
+  const yDown = eco ? 4 : 6;
+  const yUp = eco ? 6 : 10;
+  const yStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - yDown));
+  const yEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + yUp));
+  if (yEnd < yStart) return;
 
-  for (let dcx = -radius; dcx <= radius; dcx++) {
-    for (let dcz = -radius; dcz <= radius; dcz++) {
-      const minX = (cx + dcx) * CHUNK_SIZE;
-      const minZ = (cz + dcz) * CHUNK_SIZE;
-      const maxX = minX + CHUNK_SIZE;
-      const maxZ = minZ + CHUNK_SIZE;
+  const anchorY = Math.max(yStart, Math.min(yEnd, clampY(by) + 0.1));
+  const rowLevels = buildRowLevels(yStart, yEnd, anchorY, eco ? 5 : 4, state.show3DGrid, eco);
 
-      // Vertical Y corner pillars (Yellow by default)
-      if (state.showHeightY) {
-        for (let y = yStart; y <= yEnd; y += yStep) {
-          safeSpawnParticle(dim, "blockcraft:chunk_border", { x: minX, y, z: minZ }, state.varsY);
-          safeSpawnParticle(dim, "blockcraft:chunk_border", { x: maxX, y, z: minZ }, state.varsY);
-          safeSpawnParticle(dim, "blockcraft:chunk_border", { x: minX, y, z: maxZ }, state.varsY);
-          safeSpawnParticle(dim, "blockcraft:chunk_border", { x: maxX, y, z: maxZ }, state.varsY);
-        }
+  // Horizontal X & Z Rows along the 4 outer chunk edges
+  for (let r = 0; r < rowLevels.length; r++) {
+    const ry = rowLevels[r];
+    const isPrimaryRail = !eco && Math.abs(ry - anchorY) < 0.8;
+    if (state.showEdgeX) {
+      spawnLineX(dim, "blockcraft:chunk_border", minX, maxX, ry, minZ, lineStep, state.varsX, isPrimaryRail);
+      spawnLineX(dim, "blockcraft:chunk_border", minX, maxX, ry, maxZ, lineStep, state.varsX, isPrimaryRail);
+    }
+    if (state.showEdgeZ) {
+      spawnLineZ(dim, "blockcraft:chunk_border", minX, ry, minZ, maxZ, lineStep, state.varsZ, isPrimaryRail);
+      spawnLineZ(dim, "blockcraft:chunk_border", maxX, ry, minZ, maxZ, lineStep, state.varsZ, isPrimaryRail);
+    }
+  }
+
+  // Thick Vertical Columns along all 4 outer chunk edges + reinforced 4 corners
+  if (state.showHeightY) {
+    const cornerYStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - (eco ? 6 : 8)));
+    const cornerYEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + (eco ? 8 : 12)));
+    const cornerThicken = !eco;
+
+    // 4 primary Y corner pillars (Yellow by default)
+    spawnColumnY(dim, "blockcraft:chunk_border", minX, cornerYStart, cornerYEnd, minZ, lineStep, state.varsY, cornerThicken);
+    spawnColumnY(dim, "blockcraft:chunk_border", maxX, cornerYStart, cornerYEnd, minZ, lineStep, state.varsY, cornerThicken);
+    spawnColumnY(dim, "blockcraft:chunk_border", minX, cornerYStart, cornerYEnd, maxZ, lineStep, state.varsY, cornerThicken);
+    spawnColumnY(dim, "blockcraft:chunk_border", maxX, cornerYStart, cornerYEnd, maxZ, lineStep, state.varsY, cornerThicken);
+
+    // Connected edge wall columns at regular intervals along all 4 outer sides
+    const colOffsets = eco ? [8] : [4, 8, 12];
+    for (const off of colOffsets) {
+      if (state.showEdgeX) {
+        spawnColumnY(dim, "blockcraft:chunk_border", minX + off, yStart, yEnd, minZ, lineStep, state.varsX, false);
+        spawnColumnY(dim, "blockcraft:chunk_border", minX + off, yStart, yEnd, maxZ, lineStep, state.varsX, false);
       }
-
-      // Horizontal X & Z perimeter edges (and optional 3D stacked Y-layer rings)
-      const ringLevels = [ringY];
-      if (state.show3DGrid && dcx === 0 && dcz === 0) {
-        const layerStep = eco ? 16 : 8;
-        const firstLayer = Math.ceil(yStart / layerStep) * layerStep;
-        for (let ly = firstLayer; ly <= yEnd; ly += layerStep) {
-          if (Math.abs(ly - ringY) > 2) ringLevels.push(ly);
-        }
-      }
-
-      for (const y of ringLevels) {
-        const isPrimaryRing = y === ringY;
-        const localStep = isPrimaryRing ? stepXZ : (eco ? 4 : 2);
-        for (let i = 0; i <= CHUNK_SIZE; i += localStep) {
-          // X edges run along X axis at minZ and maxZ (Neon Green by default)
-          if (state.showEdgeX) {
-            safeSpawnParticle(dim, "blockcraft:chunk_border", { x: minX + i, y, z: minZ }, state.varsX);
-            safeSpawnParticle(dim, "blockcraft:chunk_border", { x: minX + i, y, z: maxZ }, state.varsX);
-          }
-          // Z edges run along Z axis at minX and maxX (Bright Red by default)
-          if (state.showEdgeZ) {
-            safeSpawnParticle(dim, "blockcraft:chunk_border", { x: minX, y, z: minZ + i }, state.varsZ);
-            safeSpawnParticle(dim, "blockcraft:chunk_border", { x: maxX, y, z: minZ + i }, state.varsZ);
-          }
-        }
+      if (state.showEdgeZ) {
+        spawnColumnY(dim, "blockcraft:chunk_border", minX, yStart, yEnd, minZ + off, lineStep, state.varsZ, false);
+        spawnColumnY(dim, "blockcraft:chunk_border", maxX, yStart, yEnd, minZ + off, lineStep, state.varsZ, false);
       }
     }
   }
@@ -314,23 +381,21 @@ function renderRegionGrid64(player, bx, by, bz, state) {
   const minZ = rz * REGION_SIZE;
   const maxX = minX + REGION_SIZE;
   const maxZ = minZ + REGION_SIZE;
-  const step = state.ecoMode ? 8 : 4;
+  const step = state.ecoMode ? 2.0 : 0.75;
   const ringY = by + 0.35;
   const yStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - 12));
-  const yEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + 28));
+  const yEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + 24));
 
-  for (let i = 0; i <= REGION_SIZE; i += step) {
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: minX + i, y: ringY, z: minZ }, state.varsRegion);
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: minX + i, y: ringY, z: maxZ }, state.varsRegion);
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: minX, y: ringY, z: minZ + i }, state.varsRegion);
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: maxX, y: ringY, z: minZ + i }, state.varsRegion);
-  }
-  for (let y = yStart; y <= yEnd; y += 4) {
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: minX, y, z: minZ }, state.varsRegion);
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: maxX, y, z: minZ }, state.varsRegion);
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: minX, y, z: maxZ }, state.varsRegion);
-    safeSpawnParticle(dim, "blockcraft:region_border", { x: maxX, y, z: maxZ }, state.varsRegion);
-  }
+  spawnLineX(dim, "blockcraft:region_border", minX, maxX, ringY, minZ, step, state.varsRegion, false);
+  spawnLineX(dim, "blockcraft:region_border", minX, maxX, ringY, maxZ, step, state.varsRegion, false);
+  spawnLineZ(dim, "blockcraft:region_border", minX, ringY, minZ, maxZ, step, state.varsRegion, false);
+  spawnLineZ(dim, "blockcraft:region_border", maxX, ringY, minZ, maxZ, step, state.varsRegion, false);
+
+  const colStep = state.ecoMode ? 2.0 : 0.75;
+  spawnColumnY(dim, "blockcraft:region_border", minX, yStart, yEnd, minZ, colStep, state.varsRegion, false);
+  spawnColumnY(dim, "blockcraft:region_border", maxX, yStart, yEnd, minZ, colStep, state.varsRegion, false);
+  spawnColumnY(dim, "blockcraft:region_border", minX, yStart, yEnd, maxZ, colStep, state.varsRegion, false);
+  spawnColumnY(dim, "blockcraft:region_border", maxX, yStart, yEnd, maxZ, colStep, state.varsRegion, false);
 }
 
 function renderBlockGrid1x1(player, bx, by, bz, state) {
@@ -347,14 +412,16 @@ function renderBlockGrid1x1(player, bx, by, bz, state) {
   }
 }
 
+// Customized Selected Area (Point A to Point B) rendered with the same deep, thick, connected columns & rows
 function renderSelectionBox(player, state) {
   if (!state.showSelection || !state.pos1 || !state.pos2) return;
   const m = measureSelection(state.pos1, state.pos2);
   if (!m) return;
+
   const dim = player.dimension;
-  const maxStepX = Math.max(1, Math.ceil(m.width / (state.ecoMode ? 8 : 16)));
-  const maxStepY = Math.max(1, Math.ceil(m.height / (state.ecoMode ? 6 : 12)));
-  const maxStepZ = Math.max(1, Math.ceil(m.length / (state.ecoMode ? 8 : 16)));
+  const eco = state.ecoMode;
+  const playerY = Math.floor(player.location.y);
+
   const x0 = m.minX;
   const x1 = m.maxX + 1;
   const y0 = m.minY;
@@ -362,23 +429,67 @@ function renderSelectionBox(player, state) {
   const z0 = m.minZ;
   const z1 = m.maxZ + 1;
 
-  for (let x = x0; x <= x1; x += maxStepX) {
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x, y: y0, z: z0 }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x, y: y0, z: z1 }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x, y: y1, z: z0 }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x, y: y1, z: z1 }, state.varsSel);
+  const spanX = x1 - x0;
+  const spanY = y1 - y0;
+  const spanZ = z1 - z0;
+
+  // Clip vertical wall density near player if selection is huge, while always enclosing y0/y1 when nearby
+  const visY0 = spanY > 32 ? Math.max(y0, playerY - 12) : y0;
+  const visY1 = spanY > 32 ? Math.min(y1, playerY + 16) : y1;
+  const visSpanY = Math.max(1, visY1 - visY0);
+
+  const baseStep = eco ? 0.75 : 0.2;
+  const stepX = Math.max(baseStep, spanX / (eco ? 40 : 120));
+  const stepZ = Math.max(baseStep, spanZ / (eco ? 40 : 120));
+  const stepY = Math.max(baseStep, visSpanY / (eco ? 24 : 90));
+  const gridStepX = !eco && state.showChunks ? Math.max(0.3, stepX) : stepX;
+  const gridStepZ = !eco && state.showChunks ? Math.max(0.3, stepZ) : stepZ;
+  const gridStepY = !eco && state.showChunks ? Math.max(0.3, stepY) : stepY;
+  const thickenPrimary = !eco && spanX <= 48 && spanZ <= 48;
+
+  // 1. Primary bottom (y0) & top (y1) horizontal edges + intermediate horizontal wall rows
+  const rowStepY = eco ? Math.max(6, Math.ceil(visSpanY / 3)) : Math.max(3, Math.ceil(visSpanY / 5));
+  const yLevels = [y0];
+  if (y1 !== y0) yLevels.push(y1);
+  if (visY1 - visY0 >= 3) {
+    for (let ly = visY0 + rowStepY; ly < visY1; ly += rowStepY) {
+      if (!yLevels.some((existing) => Math.abs(existing - ly) < 1.25)) {
+        yLevels.push(ly);
+      }
+    }
   }
-  for (let z = z0; z <= z1; z += maxStepZ) {
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x0, y: y0, z }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x1, y: y0, z }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x0, y: y1, z }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x1, y: y1, z }, state.varsSel);
+
+  for (const ry of yLevels) {
+    const isOuterCap = ry === y0 || ry === y1;
+    const sx = isOuterCap ? stepX : gridStepX;
+    const sz = isOuterCap ? stepZ : gridStepZ;
+    const thick = isOuterCap && thickenPrimary;
+    spawnLineX(dim, "blockcraft:selection_box", x0, x1, ry, z0, sx, state.varsSel, thick);
+    spawnLineX(dim, "blockcraft:selection_box", x0, x1, ry, z1, sx, state.varsSel, thick);
+    spawnLineZ(dim, "blockcraft:selection_box", x0, ry, z0, z1, sz, state.varsSel, thick);
+    spawnLineZ(dim, "blockcraft:selection_box", x1, ry, z0, z1, sz, state.varsSel, thick);
   }
-  for (let y = y0; y <= y1; y += maxStepY) {
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x0, y, z: z0 }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x1, y, z: z0 }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x0, y, z: z1 }, state.varsSel);
-    safeSpawnParticle(dim, "blockcraft:selection_box", { x: x1, y, z: z1 }, state.varsSel);
+
+  // 2. 4 thickened Corner Vertical Columns
+  spawnColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z0, stepY, state.varsSel, thickenPrimary);
+  spawnColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z0, stepY, state.varsSel, thickenPrimary);
+  spawnColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z1, stepY, state.varsSel, thickenPrimary);
+  spawnColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z1, stepY, state.varsSel, thickenPrimary);
+
+  // 3. Intermediate Vertical Wall Columns along all 4 outer sides
+  if (spanX >= 4) {
+    const colStepX = eco ? Math.max(8, Math.ceil(spanX / 3)) : Math.max(4, Math.ceil(spanX / 6));
+    for (let x = x0 + colStepX; x < x1 - 0.5; x += colStepX) {
+      spawnColumnY(dim, "blockcraft:selection_box", x, visY0, visY1, z0, gridStepY, state.varsSel, false);
+      spawnColumnY(dim, "blockcraft:selection_box", x, visY0, visY1, z1, gridStepY, state.varsSel, false);
+    }
+  }
+  if (spanZ >= 4) {
+    const colStepZ = eco ? Math.max(8, Math.ceil(spanZ / 3)) : Math.max(4, Math.ceil(spanZ / 6));
+    for (let z = z0 + colStepZ; z < z1 - 0.5; z += colStepZ) {
+      spawnColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z, gridStepY, state.varsSel, false);
+      spawnColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z, gridStepY, state.varsSel, false);
+    }
   }
 }
 
@@ -417,7 +528,7 @@ async function openMainMenu(player) {
   const m = measureSelection(state.pos1, state.pos2);
 
   const body = [
-    `§7Chunk: §e(${cb.chunkX}, ${cb.chunkZ}) §8| §7X[${cb.minX}..${cb.maxX}] Z[${cb.minZ}..${cb.maxZ}]`,
+    `§7Chunk: §e(${cb.chunkX}, ${cb.chunkZ}) §8| §7X[${cb.minX}..${cb.maxBlockX}] Z[${cb.minZ}..${cb.maxBlockZ}]`,
     `§7Borders: ${state.showChunks ? "§aON" : "§cOFF"} §8| §7Perf Mode: ${state.ecoMode ? "§aON" : "§eOFF"}`,
     m
       ? `§7Selection: §b${m.width}×${m.length}×${m.height} §7(${m.volume} blocks, ${m.chunks} ch) ${state.isLocked ? "§c[LOCKED]" : ""}`
@@ -602,7 +713,7 @@ async function openSelectionMenu(player) {
       pushUndo(state);
       const cb = getChunkBounds(feet.x, feet.z);
       state.pos1 = { x: cb.minX, y: feet.y, z: cb.minZ };
-      state.pos2 = { x: cb.maxX, y: Math.min(WORLD_MAX_Y, feet.y + 11), z: cb.maxZ };
+      state.pos2 = { x: cb.maxBlockX, y: Math.min(WORLD_MAX_Y, feet.y + 11), z: cb.maxBlockZ };
       state.marked = true;
       state.showSelection = true;
       state.forceRenderOnce = true;
@@ -824,7 +935,7 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
           pushUndo(state);
           const cb = getChunkBounds(pos.x, pos.z);
           state.pos1 = { x: cb.minX, y: pos.y, z: cb.minZ };
-          state.pos2 = { x: cb.maxX, y: Math.min(WORLD_MAX_Y, pos.y + 11), z: cb.maxZ };
+          state.pos2 = { x: cb.maxBlockX, y: Math.min(WORLD_MAX_Y, pos.y + 11), z: cb.maxBlockZ };
           state.marked = true;
           state.showSelection = true;
           state.forceRenderOnce = true;
@@ -929,7 +1040,7 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
           const cb = getChunkBounds(pos.x, pos.z);
           const m = measureSelection(state.pos1, state.pos2);
           if (!m) {
-            player.sendMessage(`§7Block (${pos.x},${pos.y},${pos.z}) | Chunk (${cb.chunkX},${cb.chunkZ}) X[${cb.minX}..${cb.maxX}] Z[${cb.minZ}..${cb.maxZ}]`);
+            player.sendMessage(`§7Block (${pos.x},${pos.y},${pos.z}) | Chunk (${cb.chunkX},${cb.chunkZ}) X[${cb.minX}..${cb.maxBlockX}] Z[${cb.minZ}..${cb.maxBlockZ}]`);
           } else {
             player.sendMessage(`§a[BlockCraft Measurement] §f${m.width}W × ${m.length}L × ${m.height}H ${state.isLocked ? "§c[LOCKED]" : ""}`);
             player.sendMessage(`§7Min (${m.minX},${m.minY},${m.minZ}) → Max (${m.maxX},${m.maxY},${m.maxZ})`);
@@ -946,15 +1057,13 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
   });
 }
 
-// Tick loop (respects Real-Time Updates toggle and Performance Mode throttling)
-let tickCounter = 0;
+// Responsive 2-tick (0.1s) watcher for instant chunk-cross & Point A/B updates,
+// with continuous sustain cadence (12 ticks normal / 20 ticks Performance Mode throttle)
+let tickStep = 0;
 system.runInterval(() => {
-  tickCounter++;
+  tickStep++;
   for (const player of world.getAllPlayers()) {
     const state = getOrCreateState(player.id);
-    const intervalMod = state.ecoMode ? 2 : 1;
-    if (tickCounter % intervalMod !== 0) continue;
-
     const loc = player.location;
     const bx = Math.floor(loc.x);
     const by = Math.floor(loc.y);
@@ -965,7 +1074,11 @@ system.runInterval(() => {
     const chunkChanged = chunkKey !== state.lastChunkKey;
     state.lastChunkKey = chunkKey;
 
-    const shouldRender = state.realTimeUpdates || chunkChanged || state.forceRenderOnce;
+    const sustainCycle = state.ecoMode ? 10 : 6; // 10*2=20 ticks (1.0s) Eco vs 6*2=12 ticks (0.6s) Normal
+    const sustainTick = tickStep % sustainCycle === 0;
+    const immediateTrigger = (state.realTimeUpdates && chunkChanged) || state.forceRenderOnce;
+    const shouldRender = immediateTrigger || (sustainTick && state.realTimeUpdates);
+
     if (shouldRender) {
       state.forceRenderOnce = false;
       if (state.showChunks) renderChunkBorders(player, bx, by, bz, state);
@@ -974,7 +1087,7 @@ system.runInterval(() => {
       if (state.showSelection && state.pos1 && state.pos2) renderSelectionBox(player, state);
     }
 
-    if (state.showCoords) {
+    if (state.showCoords && (immediateTrigger || tickStep % 3 === 0)) {
       const lx = floorMod(bx, CHUNK_SIZE);
       const lz = floorMod(bz, CHUNK_SIZE);
       const rx = floorDiv(bx, REGION_SIZE);
@@ -987,4 +1100,4 @@ system.runInterval(() => {
       );
     }
   }
-}, 10);
+}, 2);
