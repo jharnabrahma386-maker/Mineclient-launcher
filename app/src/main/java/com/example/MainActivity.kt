@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
             val selectionState by vm.selectionState.collectAsStateWithLifecycle()
             val addonValidation by vm.addonValidation.collectAsStateWithLifecycle()
             val isAddonExporting by vm.isAddonExporting.collectAsStateWithLifecycle()
+            val addonNeedsResync by vm.addonNeedsResync.collectAsStateWithLifecycle()
             val cacheStatusText by vm.cacheStatusText.collectAsStateWithLifecycle()
 
             var showVersionsSheet by remember { mutableStateOf(false) }
@@ -507,6 +508,7 @@ class MainActivity : ComponentActivity() {
                                         addonStatus = settings.addonStatus,
                                         addonValidation = addonValidation,
                                         isAddonExporting = isAddonExporting,
+                                        addonNeedsResync = addonNeedsResync,
                                         onUpdateOverlayConfig = vm::updateOverlayConfig,
                                         onInstallImportAddon = vm::installOrImportBedrockAddon,
                                         onSaveAddonManual = {
@@ -534,6 +536,7 @@ class MainActivity : ComponentActivity() {
                                         onUpdateSelectionTransparency = vm::updateSelectionTransparency,
                                         onApplyPreset = vm::applyBuildingPreset,
                                         onSaveArea = vm::saveCurrentSelectedArea,
+                                        onSavePresetArea = vm::savePresetBuildingArea,
                                         onLoadArea = vm::loadSavedArea,
                                         onDeleteArea = vm::deleteSavedArea,
                                         onShowCopiedToast = { msg ->

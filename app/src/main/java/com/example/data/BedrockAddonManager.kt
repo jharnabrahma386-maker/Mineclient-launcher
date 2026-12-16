@@ -293,9 +293,19 @@ class BedrockAddonManager(private val context: Context) {
     ): String {
         val areasArr = JSONArray()
         savedAreas.take(20).forEach { area ->
+            val m = area.measure()
             areasArr.put(
                 JSONObject().apply {
+                    put("id", area.id)
                     put("name", area.name)
+                    put("presetType", area.presetType.name)
+                    put("templateLabel", area.presetType.label)
+                    put("width", m.widthX)
+                    put("length", m.lengthZ)
+                    put("height", m.heightY)
+                    put("blockCount", m.totalSelectedBlocks)
+                    put("colorHex", area.colorHex)
+                    put("createdAtMs", area.createdAtMs)
                     put("pos1", JSONObject().apply { put("x", area.pos1.x); put("y", area.pos1.y); put("z", area.pos1.z) })
                     put("pos2", JSONObject().apply { put("x", area.pos2.x); put("y", area.pos2.y); put("z", area.pos2.z) })
                 }

@@ -236,7 +236,8 @@ class ExampleRobolectricTest {
         st = st.redo()
         assertEquals(null, st.measurement)
 
-        assertEquals(6, BuildingPresetType.entries.size)
+        assertEquals(9, BuildingPresetType.entries.size)
+        assertEquals(4, BuildingPresetType.houseTemplates.size)
         val iron = st.applyPreset(BuildingPresetType.IRON_FARM)
         assertEquals(21, iron.measurement?.widthX)
         assertEquals(21, iron.measurement?.lengthZ)
@@ -292,9 +293,9 @@ class ExampleRobolectricTest {
         val area = SavedBuildingArea(
             id = "a1",
             name = "Starter House",
-            presetType = BuildingPresetType.HOUSE,
+            presetType = BuildingPresetType.SMALL_STARTER_HOUSE,
             pos1 = BlockPos(0, 64, 0),
-            pos2 = BlockPos(15, 75, 15)
+            pos2 = BlockPos(7, 68, 7)
         )
         repo.saveBuildingAreas(listOf(area))
         val loadedAreas = repo.settingsFlow.first().savedBuildingAreas
@@ -312,7 +313,7 @@ class ExampleRobolectricTest {
             selectionColorHex = 0xFF29B6F6.toInt(),
             selectionTransparency = 0.35f,
             savedAreas = listOf(
-                SavedBuildingArea("s1", "Base", BuildingPresetType.HOUSE, BlockPos(0, 64, 0), BlockPos(15, 75, 15))
+                SavedBuildingArea("s1", "Base", BuildingPresetType.COMPACT_MODERN_HOUSE, BlockPos(0, 64, 0), BlockPos(9, 69, 9))
             ),
             outputDir = outDir
         ).getOrThrow()
@@ -587,5 +588,136 @@ class ExampleRobolectricTest {
         assertEquals(192, loaded.chunkYMax)
         assertEquals(0xFFFF9100.toInt(), loaded.chunkEdgeZColorHex)
         assertEquals(0xFFFFFFFF.toInt(), loaded.chunkEdgeYColorHex)
+    }
+
+    @Test
+    fun testA_houseTemplatesHaveRealisticDimensionsAndFarmsArePreserved() {
+        val houses = BuildingPresetType.houseTemplates
+        assertEquals(4, houses.size)
+
+        assertEquals(Triple(8, 8, 5), Triple(BuildingPresetType.SMALL_STARTER_HOUSE.defaultWidthX, BuildingPresetType.SMALL_STARTER_HOUSE.defaultLengthZ, BuildingPresetType.SMALL_STARTER_HOUSE.defaultHeightY))
+        assertEquals(320L, BuildingPresetType.SMALL_STARTER_HOUSE.defaultBlockCount)
+
+        assertEquals(Triple(10, 10, 6), Triple(BuildingPresetType.COMPACT_MODERN_HOUSE.defaultWidthX, BuildingPresetType.COMPACT_MODERN_HOUSE.defaultLengthZ, BuildingPresetType.COMPACT_MODERN_HOUSE.defaultHeightY))
+        assertEquals(600L, BuildingPresetType.COMPACT_MODERN_HOUSE.defaultBlockCount)
+
+        assertEquals(Triple(12, 12, 8), Triple(BuildingPresetType.MEDIUM_MODERN_HOUSE.defaultWidthX, BuildingPresetType.MEDIUM_MODERN_HOUSE.defaultLengthZ, BuildingPresetType.MEDIUM_MODERN_HOUSE.defaultHeightY))
+        assertEquals(1152L, BuildingPresetType.MEDIUM_MODERN_HOUSE.defaultBlockCount)
+
+        assertEquals(Triple(12, 12, 9), Triple(BuildingPresetType.LARGE_COMPACT_HOUSE.defaultWidthX, BuildingPresetType.LARGE_COMPACT_HOUSE.defaultLengthZ, BuildingPresetType.LARGE_COMPACT_HOUSE.defaultHeightY))
+        assertEquals(1296L, BuildingPresetType.LARGE_COMPACT_HOUSE.defaultBlockCount)
+
+        // Ensure NONE of the House templates are forced to 16x16
+        assertTrue(houses.none { it.defaultWidthX == 16 && it.defaultLengthZ == 16 })
+
+        // Verify all Farm templates remain completely unchanged
+        assertEquals(Triple(9, 9, 28), Triple(BuildingPresetType.ZOMBIE_FARM.defaultWidthX, BuildingPresetType.ZOMBIE_FARM.defaultLengthZ, BuildingPresetType.ZOMBIE_FARM.defaultHeightY))
+        assertEquals(Triple(12, 10, 6), Triple(BuildingPresetType.COW_FARM.defaultWidthX, BuildingPresetType.COW_FARM.defaultLengthZ, BuildingPresetType.COW_FARM.defaultHeightY))
+        assertEquals(Triple(21, 21, 14), Triple(BuildingPresetType.IRON_FARM.defaultWidthX, BuildingPresetType.IRON_FARM.defaultLengthZ, BuildingPresetType.IRON_FARM.defaultHeightY))
+        assertEquals(Triple(16, 16, 4), Triple(BuildingPresetType.CROP_FARM.defaultWidthX, BuildingPresetType.CROP_FARM.defaultLengthZ, BuildingPresetType.CROP_FARM.defaultHeightY))
+        assertEquals(Triple(32, 32, 16), Triple(BuildingPresetType.CUSTOM.defaultWidthX, BuildingPresetType.CUSTOM.defaultLengthZ, BuildingPresetType.CUSTOM.defaultHeightY))
+    }
+
+    @Test
+    fun testB_saveDoesNotApplyAndApplyDoesNotSaveDuplicateRecords() {
+        val initialPos1 = BlockPos(100, 64, 100)
+        val initialPos2 = BlockPos(104, 67, 104)
+        val initial = BlockSelectionState(
+            playerPos = BlockPos(20, 70, -10),
+            pos1 = initialPos1,
+            pos2 = initialPos2,
+            isAreaSelected = true,
+            isMarked = true,
+            selectionColorHex = 0xFF00E5FF.toInt()
+        )
+
+        // SAVE preset must NOT touch active pos1/pos2/selection/undo/color
+        val afterSaveOnly = initial.savePresetWithoutApplying(
+            name = "My Starter House",
+            preset = BuildingPresetType.SMALL_STARTER_HOUSE
+        )
+        assertEquals(initialPos1, afterSaveOnly.pos1)
+        assertEquals(initialPos2, afterSaveOnly.pos2)
+        assertEquals(initial.selectionColorHex, afterSaveOnly.selectionColorHex)
+        assertEquals(initial.undoStack, afterSaveOnly.undoStack)
+        assertEquals(1, afterSaveOnly.savedAreas.size)
+        val savedMeasurement = afterSaveOnly.savedAreas.first().measure()
+        assertEquals(8, savedMeasurement.widthX)
+        assertEquals(8, savedMeasurement.lengthZ)
+        assertEquals(5, savedMeasurement.heightY)
+        assertEquals(320L, savedMeasurement.volume)
+
+        // APPLY preset must update active selection & NEVER create or duplicate savedAreas
+        val afterApplyPreset = afterSaveOnly.applyPreset(BuildingPresetType.MEDIUM_MODERN_HOUSE)
+        assertEquals(1, afterApplyPreset.savedAreas.size)
+        assertEquals(12, afterApplyPreset.measurement?.widthX)
+        assertEquals(12, afterApplyPreset.measurement?.lengthZ)
+        assertEquals(8, afterApplyPreset.measurement?.heightY)
+        assertEquals(1152L, afterApplyPreset.measurement?.volume)
+
+        // APPLY saved area must restore saved pos1/pos2 & NEVER duplicate savedAreas
+        val savedItem = afterApplyPreset.savedAreas.first()
+        val afterApplySaved = afterApplyPreset.applySavedArea(savedItem)
+        assertEquals(1, afterApplySaved.savedAreas.size)
+        assertEquals(savedItem.pos1, afterApplySaved.pos1)
+        assertEquals(savedItem.pos2, afterApplySaved.pos2)
+        assertEquals(320L, afterApplySaved.measurement?.volume)
+    }
+
+    @Test
+    fun testC_mcAddonBundlesRichSavedAreaMetadataAndLegacyHouseDecodeWorks() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = SettingsRepository(context)
+        val manager = BedrockAddonManager(context)
+
+        val areas = listOf(
+            SavedBuildingArea(
+                id = "house_small_1",
+                name = "Small Starter House",
+                presetType = BuildingPresetType.SMALL_STARTER_HOUSE,
+                pos1 = BlockPos(10, 64, 20),
+                pos2 = BlockPos(17, 68, 27)
+            ),
+            SavedBuildingArea(
+                id = "house_large_1",
+                name = "Large Compact House",
+                presetType = BuildingPresetType.LARGE_COMPACT_HOUSE,
+                pos1 = BlockPos(30, 64, 40),
+                pos2 = BlockPos(41, 72, 51)
+            )
+        )
+        repo.saveBuildingAreas(areas)
+
+        // Re-read using fresh repository instance to verify persistence across reloads
+        val reloaded = SettingsRepository(context).settingsFlow.first().savedBuildingAreas
+        assertEquals(2, reloaded.size)
+        assertEquals(320L, reloaded[0].measure().volume)
+        assertEquals(1296L, reloaded[1].measure().volume)
+
+        val outDir = File(context.filesDir, "test_areas_sync").apply { deleteRecursively(); mkdirs() }
+        val file = manager.buildMcAddonFile(
+            overlayConfig = OverlayHudConfig(showChunkBorders = true),
+            selectionColorHex = 0xFF00E5FF.toInt(),
+            selectionTransparency = 0.35f,
+            savedAreas = reloaded,
+            outputDir = outDir
+        ).getOrThrow()
+
+        ZipFile(file).use { zip ->
+            val configJs = zip.getInputStream(zip.getEntry("behavior_pack/scripts/config.js")).bufferedReader().readText()
+            assertTrue(configJs.contains("\"id\":\"house_small_1\""))
+            assertTrue(configJs.contains("\"name\":\"Small Starter House\""))
+            assertTrue(configJs.contains("\"blockCount\":320"))
+            assertTrue(configJs.contains("\"name\":\"Large Compact House\""))
+            assertTrue(configJs.contains("\"blockCount\":1296"))
+
+            val mainJs = zip.getInputStream(zip.getEntry("behavior_pack/scripts/main.js")).bufferedReader().readText()
+            assertTrue(mainJs.contains("normalizeSavedArea"))
+            assertTrue(mainJs.contains("openSavedAreaDetailMenu"))
+            assertTrue(mainJs.contains("Apply at Saved Coordinates"))
+            assertTrue(mainJs.contains("Apply at My Position"))
+            assertTrue(mainJs.contains("return await openMainMenu(player)"))
+            assertFalse(mainJs.uppercase().contains("BACK TO ANDROID APP"))
+        }
     }
 }

@@ -114,6 +114,7 @@ fun ClientAddonHubScreen(
     addonStatus: AddonStatusInfo,
     addonValidation: AddonValidationReport?,
     isAddonExporting: Boolean,
+    addonNeedsResync: Boolean = false,
     onUpdateOverlayConfig: ((OverlayHudConfig) -> OverlayHudConfig) -> Unit,
     onInstallImportAddon: () -> Unit,
     onSaveAddonManual: () -> Unit,
@@ -137,6 +138,7 @@ fun ClientAddonHubScreen(
     onUpdateSelectionTransparency: (Float) -> Unit,
     onApplyPreset: (BuildingPresetType, Int, Int, Int) -> Unit,
     onSaveArea: (String, BuildingPresetType) -> Unit,
+    onSavePresetArea: (String, BuildingPresetType, Int, Int, Int) -> Unit,
     onLoadArea: (SavedBuildingArea) -> Unit,
     onDeleteArea: (String) -> Unit,
     onShowCopiedToast: (String) -> Unit,
@@ -374,17 +376,17 @@ fun ClientAddonHubScreen(
                     AddonHubSubTab.AREAS -> {
                         BuildingAreasPane(
                             savedAreas = selection.savedAreas,
+                            isSelectionLocked = selection.isLocked,
+                            addonNeedsResync = addonNeedsResync,
+                            isAddonExporting = isAddonExporting,
                             onApplyPreset = onApplyPreset,
-                            onSavePresetArea = { name, type ->
-                                saveAreaName = name
-                                saveAreaPreset = type
-                                onSaveArea(name, type)
-                            },
+                            onSavePresetArea = onSavePresetArea,
                             onLoadArea = onLoadArea,
                             onDeleteArea = onDeleteArea,
+                            onSyncAddonToMinecraft = onInstallImportAddon,
                             onCopyArea = { area ->
                                 val m = area.measure()
-                                val txt = "${area.name}: Pos1 ${area.pos1.formatted()} → Pos2 ${area.pos2.formatted()} (${m.widthX}×${m.lengthZ}×${m.heightY}, ${m.totalSelectedBlocks} blocks)"
+                                val txt = "${area.name} [${area.presetType.label}]: Pos1 ${area.pos1.formatted()} → Pos2 ${area.pos2.formatted()} (${m.widthX}×${m.lengthZ}×${m.heightY}, ${m.totalSelectedBlocks} blocks)"
                                 clipboard.setText(AnnotatedString(txt))
                                 onShowCopiedToast("Copied ${area.name} coordinates.")
                             }
@@ -1073,78 +1075,235 @@ private fun BlockSelectionPane(
 @Composable
 private fun BuildingAreasPane(
     savedAreas: List<SavedBuildingArea>,
+    isSelectionLocked: Boolean,
+    addonNeedsResync: Boolean,
+    isAddonExporting: Boolean,
     onApplyPreset: (BuildingPresetType, Int, Int, Int) -> Unit,
-    onSavePresetArea: (String, BuildingPresetType) -> Unit,
+    onSavePresetArea: (String, BuildingPresetType, Int, Int, Int) -> Unit,
     onLoadArea: (SavedBuildingArea) -> Unit,
     onDeleteArea: (String) -> Unit,
+    onSyncAddonToMinecraft: () -> Unit,
     onCopyArea: (SavedBuildingArea) -> Unit
 ) {
-    var customW by remember { mutableIntStateOf(24) }
-    var customL by remember { mutableIntStateOf(24) }
-    var customH by remember { mutableIntStateOf(16) }
+    var selectedPreset by remember { mutableStateOf(BuildingPresetType.SMALL_STARTER_HOUSE) }
+    var editW by remember(selectedPreset) { mutableIntStateOf(selectedPreset.defaultWidthX) }
+    var editL by remember(selectedPreset) { mutableIntStateOf(selectedPreset.defaultLengthZ) }
+    var editH by remember(selectedPreset) { mutableIntStateOf(selectedPreset.defaultHeightY) }
+    var customSaveName by remember(selectedPreset) { mutableStateOf(selectedPreset.label) }
 
+    val activeBlocks = editW.toLong() * editL.toLong() * editH.toLong()
+
+    // 1. Selected Template Preview & Optional Custom W/L/H Panel (Select != Save != Apply)
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Template Inspector & Custom Size", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                TextButton(
+                    onClick = {
+                        editW = selectedPreset.defaultWidthX
+                        editL = selectedPreset.defaultLengthZ
+                        editH = selectedPreset.defaultHeightY
+                        customSaveName = selectedPreset.label
+                    }
+                ) {
+                    Text("Reset Size", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Visual mini 16x16 chunk vs template footprint preview
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0A1422))
+                        .border(1.dp, Color(selectedPreset.defaultColorHex).copy(alpha = 0.65f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                        val maxSpan = maxOf(16, editW, editL).toFloat()
+                        val chunkW = (16f / maxSpan) * size.width
+                        val chunkH = (16f / maxSpan) * size.height
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.20f),
+                            topLeft = Offset.Zero,
+                            size = Size(chunkW, chunkH),
+                            style = Stroke(1.2f)
+                        )
+                        val boxW = (editW.toFloat() / maxSpan) * size.width
+                        val boxH = (editL.toFloat() / maxSpan) * size.height
+                        val col = Color(selectedPreset.defaultColorHex)
+                        drawRect(color = col.copy(alpha = 0.35f), topLeft = Offset.Zero, size = Size(boxW, boxH))
+                        drawRect(color = col, topLeft = Offset.Zero, size = Size(boxW, boxH), style = Stroke(2.2f))
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(selectedPreset.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "${editW}W × ${editL}L × ${editH}H  •  $activeBlocks blocks",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = EmeraldGlow,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        selectedPreset.notes,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = customSaveName,
+                onValueChange = { customSaveName = it },
+                label = { Text("Saved Area Name (for Save only)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("template_save_name_input")
+            )
+
+            Text("Optional Custom Dimensions: ${editW}W × ${editL}L × ${editH}H", style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Slider(value = editW.toFloat(), onValueChange = { editW = it.roundToInt() }, valueRange = 4f..64f, modifier = Modifier.weight(1f))
+                Slider(value = editL.toFloat(), onValueChange = { editL = it.roundToInt() }, valueRange = 4f..64f, modifier = Modifier.weight(1f))
+                Slider(value = editH.toFloat(), onValueChange = { editH = it.roundToInt() }, valueRange = 2f..64f, modifier = Modifier.weight(1f))
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { onSavePresetArea(customSaveName.ifBlank { selectedPreset.label }, selectedPreset, editW, editL, editH) },
+                    modifier = Modifier.weight(1f).testTag("btn_save_selected_template")
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save Only", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = { onApplyPreset(selectedPreset, editW, editL, editH) },
+                    enabled = !isSelectionLocked,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color(0xFF041A0B)),
+                    modifier = Modifier.weight(1f).testTag("btn_apply_selected_template")
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Apply to 3D Box", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    // 2. Realistic House Building Templates (4 distinct non-chunk-forced options)
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                "House Building Templates (${BuildingPresetType.houseTemplates.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            BuildingPresetType.houseTemplates.forEach { preset ->
+                PresetTemplateRow(
+                    preset = preset,
+                    isSelected = selectedPreset == preset,
+                    isSelectionLocked = isSelectionLocked,
+                    onSelect = { selectedPreset = preset },
+                    onSaveOnly = { onSavePresetArea(preset.label, preset, preset.defaultWidthX, preset.defaultLengthZ, preset.defaultHeightY) },
+                    onApplyOnly = { onApplyPreset(preset, preset.defaultWidthX, preset.defaultLengthZ, preset.defaultHeightY) }
+                )
+            }
+        }
+    }
+
+    // 3. Preserved Farm & Custom Building Templates
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Building Area Presets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            BuildingPresetType.entries.forEach { preset ->
-                val w = if (preset == BuildingPresetType.CUSTOM) customW else preset.defaultWidthX
-                val l = if (preset == BuildingPresetType.CUSTOM) customL else preset.defaultLengthZ
-                val h = if (preset == BuildingPresetType.CUSTOM) customH else preset.defaultHeightY
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(10.dp).clip(CircleShape).background(Color(preset.defaultColorHex)))
-                                Spacer(Modifier.width(6.dp))
-                                Text(preset.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            }
-                            Text("${w}W × ${l}L × ${h}H (${w * l * h} blocks) — ${preset.notes}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            OutlinedButton(onClick = { onApplyPreset(preset, w, l, h) }) {
-                                Text("Apply", style = MaterialTheme.typography.labelSmall)
-                            }
-                            TextButton(onClick = {
-                                onApplyPreset(preset, w, l, h)
-                                onSavePresetArea(preset.label, preset)
-                            }) {
-                                Text("Save", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
-            }
-            Text("Custom Size: ${customW}W × ${customL}L × ${customH}H", style = MaterialTheme.typography.labelSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Slider(value = customW.toFloat(), onValueChange = { customW = it.roundToInt() }, valueRange = 4f..64f, modifier = Modifier.weight(1f))
-                Slider(value = customL.toFloat(), onValueChange = { customL = it.roundToInt() }, valueRange = 4f..64f, modifier = Modifier.weight(1f))
-                Slider(value = customH.toFloat(), onValueChange = { customH = it.roundToInt() }, valueRange = 2f..64f, modifier = Modifier.weight(1f))
+            Text(
+                "Farm & Custom Templates (${BuildingPresetType.farmAndCustomTemplates.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            BuildingPresetType.farmAndCustomTemplates.forEach { preset ->
+                PresetTemplateRow(
+                    preset = preset,
+                    isSelected = selectedPreset == preset,
+                    isSelectionLocked = isSelectionLocked,
+                    onSelect = { selectedPreset = preset },
+                    onSaveOnly = { onSavePresetArea(preset.label, preset, preset.defaultWidthX, preset.defaultLengthZ, preset.defaultHeightY) },
+                    onApplyOnly = { onApplyPreset(preset, preset.defaultWidthX, preset.defaultLengthZ, preset.defaultHeightY) }
+                )
             }
         }
     }
 
+    // 4. Saved Building Areas + Honest Android -> Minecraft .mcaddon Sync Banner
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Saved Building Areas (${savedAreas.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Saved Building Areas (${savedAreas.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                OutlinedButton(
+                    onClick = onSyncAddonToMinecraft,
+                    enabled = !isAddonExporting,
+                    modifier = Modifier.testTag("btn_sync_saved_areas_mcaddon")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (addonNeedsResync) "Sync Updated .mcaddon" else "Export .mcaddon to MC",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = (if (addonNeedsResync) GoldAccent else CyanAccent).copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, (if (addonNeedsResync) GoldAccent else CyanAccent).copy(alpha = 0.45f))
+            ) {
+                Text(
+                    text = if (addonNeedsResync) {
+                        "Saved locally and packaged into BlockCraft_Builder_Tools_1_26_66.mcaddon. Android Scoped Storage blocks direct edits to Minecraft's private folder — tap 'Sync Updated .mcaddon' to import into Minecraft."
+                    } else {
+                        "In-game sync path: Saved areas bundle into BlockCraft_Builder_Tools_1_26_66.mcaddon (PRELOADED_AREAS) and merge automatically with Minecraft world dynamic storage."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+
             if (savedAreas.isEmpty()) {
-                Text("No saved areas yet. Apply a preset or save a custom 3D selection.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "No saved areas yet. Tap 'Save' on any House/Farm template or save your active 3D selection.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 savedAreas.forEach { area ->
                     val m = area.measure()
@@ -1159,15 +1318,26 @@ private fun BuildingAreasPane(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                 Text(area.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "${m.widthX}×${m.lengthZ}×${m.heightY} (${m.totalSelectedBlocks} blks) • ${m.chunksCovered} ch",
+                                    "${m.widthX}×${m.lengthZ}×${m.heightY} (${m.totalSelectedBlocks} blks) • ${m.chunksCovered} ch • ${area.presetType.label}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Text(
+                                    "${area.pos1.formatted()} → ${area.pos2.formatted()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CyanAccent
+                                )
                             }
-                            TextButton(onClick = { onLoadArea(area) }) { Text("Load", style = MaterialTheme.typography.labelSmall) }
+                            OutlinedButton(
+                                onClick = { onLoadArea(area) },
+                                enabled = !isSelectionLocked,
+                                modifier = Modifier.testTag("btn_apply_saved_area_${area.id}")
+                            ) {
+                                Text("Apply", style = MaterialTheme.typography.labelSmall)
+                            }
                             IconButton(onClick = { onCopyArea(area) }) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = "Copy area coordinates", modifier = Modifier.size(16.dp))
                             }
@@ -1176,6 +1346,62 @@ private fun BuildingAreasPane(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PresetTemplateRow(
+    preset: BuildingPresetType,
+    isSelected: Boolean,
+    isSelectionLocked: Boolean,
+    onSelect: () -> Unit,
+    onSaveOnly: () -> Unit,
+    onApplyOnly: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected) Color(preset.defaultColorHex).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        border = if (isSelected) BorderStroke(1.dp, Color(preset.defaultColorHex)) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .testTag("preset_row_${preset.name.lowercase()}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(preset.defaultColorHex)))
+                    Spacer(Modifier.width(6.dp))
+                    Text(preset.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    "${preset.defaultWidthX}W × ${preset.defaultLengthZ}L × ${preset.defaultHeightY}H (${preset.defaultBlockCount} blocks) — ${preset.notes}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onSaveOnly,
+                    modifier = Modifier.testTag("btn_save_preset_${preset.name.lowercase()}")
+                ) {
+                    Text("Save", style = MaterialTheme.typography.labelSmall)
+                }
+                OutlinedButton(
+                    onClick = onApplyOnly,
+                    enabled = !isSelectionLocked,
+                    modifier = Modifier.testTag("btn_apply_preset_${preset.name.lowercase()}")
+                ) {
+                    Text("Apply", style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

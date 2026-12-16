@@ -351,9 +351,11 @@ class SettingsRepository(private val context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val preset = runCatching {
-                        BuildingPresetType.valueOf(o.optString("presetType"))
-                    }.getOrDefault(BuildingPresetType.CUSTOM)
+                    val rawPreset = o.optString("presetType")
+                    val preset = when (rawPreset) {
+                        "HOUSE" -> BuildingPresetType.COMPACT_MODERN_HOUSE
+                        else -> runCatching { BuildingPresetType.valueOf(rawPreset) }.getOrDefault(BuildingPresetType.CUSTOM)
+                    }
                     add(
                         SavedBuildingArea(
                             id = o.optString("id", "area_$i"),

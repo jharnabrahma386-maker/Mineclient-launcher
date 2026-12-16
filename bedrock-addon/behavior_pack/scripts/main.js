@@ -16,6 +16,7 @@ const WORLD_MIN_Y = -64;
 const WORLD_MAX_Y = 319;
 const RAYCAST_MAX_DISTANCE = 24;
 const SAVED_AREAS_KEY = "blockcraft:saved_areas_v1";
+const DELETED_AREAS_KEY = "blockcraft:deleted_area_ids_v1";
 
 const COLOR_PALETTE = [
   { name: "Neon Green", rgba: [0.0, 1.0, 0.42, 1.0] },
@@ -29,7 +30,10 @@ const COLOR_PALETTE = [
 ];
 
 const PRESETS = {
-  house: { label: "House Building Area", w: 16, l: 16, h: 12 },
+  small_starter_house: { label: "Small Starter House", w: 8, l: 8, h: 5 },
+  compact_modern_house: { label: "Compact Modern House", w: 10, l: 10, h: 6 },
+  medium_modern_house: { label: "Medium Modern House", w: 12, l: 12, h: 8 },
+  large_compact_house: { label: "Large Compact House", w: 12, l: 12, h: 9 },
   zombie_farm: { label: "Zombie Farm Building Area", w: 9, l: 9, h: 28 },
   cow_farm: { label: "Cow Farm Building Area", w: 12, l: 10, h: 6 },
   iron_farm: { label: "Iron Farm Building Area", w: 21, l: 21, h: 14 },
@@ -223,26 +227,126 @@ function getTargetBlockPosition(player, maxDistance = RAYCAST_MAX_DISTANCE) {
   };
 }
 
-function loadSavedAreas() {
+function normalizeSavedArea(entry, fallbackSource = "ingame") {
+  if (!entry || typeof entry !== "object" || !entry.pos1 || !entry.pos2) return null;
+  const p1 = {
+    x: Math.floor(Number(entry.pos1.x)),
+    y: clampY(Number(entry.pos1.y)),
+    z: Math.floor(Number(entry.pos1.z))
+  };
+  const p2 = {
+    x: Math.floor(Number(entry.pos2.x)),
+    y: clampY(Number(entry.pos2.y)),
+    z: Math.floor(Number(entry.pos2.z))
+  };
+  if ([p1.x, p1.y, p1.z, p2.x, p2.y, p2.z].some((n) => Number.isNaN(n))) return null;
+  const m = measureSelection(p1, p2);
+  if (!m) return null;
+  const name = typeof entry.name === "string" && entry.name.trim().length > 0 ? entry.name.trim() : "Saved Area";
+  const id = typeof entry.id === "string" && entry.id.trim().length > 0
+    ? entry.id.trim()
+    : `area_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+  return {
+    id,
+    name,
+    presetType: typeof entry.presetType === "string" ? entry.presetType : "CUSTOM",
+    templateLabel: typeof entry.templateLabel === "string" && entry.templateLabel.trim().length > 0
+      ? entry.templateLabel.trim()
+      : "Custom Building Area",
+    width: m.width,
+    length: m.length,
+    height: m.height,
+    blockCount: m.volume,
+    createdAtMs: Number(entry.createdAtMs) || 0,
+    source: typeof entry.source === "string" ? entry.source : fallbackSource,
+    pos1: p1,
+    pos2: p2
+  };
+}
+
+function loadDeletedAreaIds() {
+  try {
+    const raw = world.getDynamicProperty(DELETED_AREAS_KEY);
+    if (typeof raw === "string" && raw.length > 0) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.map((x) => String(x)));
+    }
+  } catch {
+    // ignore malformed property
+  }
+  return new Set();
+}
+
+function saveDeletedAreaIds(idSet) {
+  try {
+    world.setDynamicProperty(DELETED_AREAS_KEY, JSON.stringify(Array.from(idSet).slice(-40)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadWorldSavedAreasOnly() {
   try {
     const raw = world.getDynamicProperty(SAVED_AREAS_KEY);
     if (typeof raw === "string" && raw.length > 0) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
+      if (Array.isArray(parsed)) {
+        return parsed.map((e) => normalizeSavedArea(e, "ingame")).filter(Boolean);
+      }
     }
   } catch {
-    // fallback to preloaded areas
+    // ignore malformed dynamic property
   }
-  return Array.isArray(PRELOADED_AREAS) ? [...PRELOADED_AREAS] : [];
+  return [];
+}
+
+function loadSavedAreas() {
+  const worldAreas = loadWorldSavedAreasOnly();
+  const deletedIds = loadDeletedAreaIds();
+  const preloaded = Array.isArray(PRELOADED_AREAS)
+    ? PRELOADED_AREAS.map((e) => normalizeSavedArea(e, "android")).filter(Boolean)
+    : [];
+
+  const merged = [...worldAreas];
+  for (const androidArea of preloaded) {
+    if (deletedIds.has(androidArea.id)) continue;
+    const idx = merged.findIndex(
+      (existing) =>
+        existing.id === androidArea.id ||
+        existing.name.toLowerCase() === androidArea.name.toLowerCase()
+    );
+    if (idx === -1) {
+      merged.push(androidArea);
+    } else if (merged[idx].source === "android" || androidArea.createdAtMs > (merged[idx].createdAtMs || 0)) {
+      merged[idx] = androidArea;
+    }
+  }
+  return merged.slice(0, 25);
 }
 
 function saveAreasList(list) {
   try {
-    const trimmed = list.slice(0, 20);
-    world.setDynamicProperty(SAVED_AREAS_KEY, JSON.stringify(trimmed));
+    const normalized = list
+      .map((e) => normalizeSavedArea(e, "ingame"))
+      .filter(Boolean)
+      .slice(0, 20);
+    world.setDynamicProperty(SAVED_AREAS_KEY, JSON.stringify(normalized));
     return true;
   } catch {
     return false;
+  }
+}
+
+function deleteSavedAreaEntry(target) {
+  const worldAreas = loadWorldSavedAreasOnly().filter(
+    (a) => a.id !== target.id && a.name.toLowerCase() !== target.name.toLowerCase()
+  );
+  saveAreasList(worldAreas);
+  if (Array.isArray(PRELOADED_AREAS) && PRELOADED_AREAS.some((p) => p && (p.id === target.id || String(p.name || "").toLowerCase() === target.name.toLowerCase()))) {
+    const deletedIds = loadDeletedAreaIds();
+    deletedIds.add(target.id);
+    saveDeletedAreaIds(deletedIds);
   }
 }
 
@@ -545,7 +649,8 @@ async function openMainMenu(player) {
     .button("3D Selection & Raycast (Point A/B)")
     .button("Saved Building Areas")
     .button("Refresh Particles Now")
-    .button("Controls & Script API Notes");
+    .button("Controls & Script API Notes")
+    .button("Building Templates (Houses & Farms)");
 
   try {
     const res = await form.show(player);
@@ -574,6 +679,9 @@ async function openMainMenu(player) {
         break;
       case 6:
         sendHelp(player);
+        break;
+      case 7:
+        await openBuildingTemplatesMenu(player);
         break;
     }
   } catch {
@@ -760,33 +868,208 @@ async function openSelectionMenu(player) {
   }
 }
 
-async function openSavedAreasMenu(player) {
-  const list = loadSavedAreas();
-  const form = new ActionFormData()
-    .title("Saved Building Areas")
-    .body(list.length === 0 ? "No saved areas yet. Use !bc save <name> or pre-save in the Android app." : "Tap an area to load its 3D selection box.");
+function applySelectionBoxOnly(player, state, label, pos1, pos2) {
+  if (state.isLocked) {
+    player.sendMessage("§e[BlockCraft] §fUnlock selection before applying a building area.");
+    return false;
+  }
+  pushUndo(state);
+  state.pos1 = { x: pos1.x, y: pos1.y, z: pos1.z };
+  state.pos2 = { x: pos2.x, y: pos2.y, z: pos2.z };
+  state.marked = true;
+  state.showSelection = true;
+  state.forceRenderOnce = true;
+  const m = measureSelection(state.pos1, state.pos2);
+  const dimInfo = m ? ` §7(${m.width}×${m.length}×${m.height} • ${m.volume} blocks)` : "";
+  player.sendMessage(`§a[BlockCraft] §fApplied §e${label}§f${dimInfo}.`);
+  return true;
+}
 
-  list.forEach((a) => {
-    const m = measureSelection(a.pos1, a.pos2);
-    form.button(m ? `${a.name} (${m.width}×${m.length}×${m.height})` : a.name);
+function saveAreaRecordOnly(name, presetType, templateLabel, pos1, pos2) {
+  const cleanName = (name || "").trim() || `Area_${Date.now() % 10000}`;
+  const m = measureSelection(pos1, pos2);
+  if (!m) return null;
+  const id = `ingame_${Date.now()}`;
+  const entry = {
+    id,
+    name: cleanName,
+    presetType: presetType || "CUSTOM",
+    templateLabel: templateLabel || "Custom Building Area",
+    width: m.width,
+    length: m.length,
+    height: m.height,
+    blockCount: m.volume,
+    createdAtMs: Date.now(),
+    source: "ingame",
+    pos1: { x: pos1.x, y: pos1.y, z: pos1.z },
+    pos2: { x: pos2.x, y: pos2.y, z: pos2.z }
+  };
+  const existing = loadWorldSavedAreasOnly().filter(
+    (a) => a.name.toLowerCase() !== cleanName.toLowerCase()
+  );
+  saveAreasList([entry, ...existing]);
+  return entry;
+}
+
+async function openSaveCurrentSelectionModal(player) {
+  const state = getOrCreateState(player.id);
+  if (!state.pos1 || !state.pos2) {
+    player.sendMessage("§e[BlockCraft] §fSet Point A and Point B first to save the active selection.");
+    return await openSavedAreasMenu(player);
+  }
+  const m = measureSelection(state.pos1, state.pos2);
+  const form = new ModalFormData()
+    .title("Save Current Selection")
+    .textField("Area Name", `Build_${m ? `${m.width}x${m.length}` : "Custom"}`, "");
+  const res = await form.show(player);
+  if (res.canceled || !res.formValues) return await openSavedAreasMenu(player);
+  const entered = String(res.formValues[0] || "").trim() || `Area_${Date.now() % 10000}`;
+  const saved = saveAreaRecordOnly(entered, "CUSTOM", "Saved 3D Selection", state.pos1, state.pos2);
+  if (saved) {
+    player.sendMessage(`§a[BlockCraft] §fSaved §e${saved.name} §7(${saved.width}×${saved.length}×${saved.height} • ${saved.blockCount} blocks) §fwithout changing active selection.`);
+  }
+  return await openSavedAreasMenu(player);
+}
+
+async function openBuildingTemplatesMenu(player) {
+  const entries = Object.entries(PRESETS);
+  const form = new ActionFormData()
+    .title("Building Templates (Houses & Farms)")
+    .body("Select a House or Farm template to Save Only or Apply at your current position.");
+
+  entries.forEach(([, p]) => {
+    const blks = p.w * p.l * p.h;
+    form.button(`${p.label}\n${p.w}×${p.l}×${p.h} (${blks} blocks)`);
   });
   form.button("Back");
 
   const res = await form.show(player);
-  if (res.canceled || res.selection === undefined || res.selection >= list.length) return;
-  const state = getOrCreateState(player.id);
-  if (state.isLocked) {
-    player.sendMessage("§e[BlockCraft] §fUnlock selection before loading a saved area.");
+  if (res.canceled || res.selection === undefined) return;
+  if (res.selection >= entries.length) {
+    return await openSavedAreasMenu(player);
+  }
+
+  const [key, template] = entries[res.selection];
+  const loc = player.location;
+  const origin = { x: Math.floor(loc.x), y: clampY(loc.y), z: Math.floor(loc.z) };
+  const p2 = {
+    x: origin.x + template.w - 1,
+    y: clampY(origin.y + template.h - 1),
+    z: origin.z + template.l - 1
+  };
+  const blocks = template.w * template.l * template.h;
+
+  const actionForm = new ActionFormData()
+    .title(template.label)
+    .body(
+      [
+        `§7Template: §f${template.label}`,
+        `§7Size: §b${template.w}W × ${template.l}L × ${template.h}H`,
+        `§7Block Count: §a${blocks} blocks`,
+        `§7Anchor (Your Position): §e(${origin.x}, ${origin.y}, ${origin.z})`
+      ].join("\n")
+    )
+    .button("Save to Saved Areas (No Apply)")
+    .button("Apply at My Position (No Save)")
+    .button("Back");
+
+  const act = await actionForm.show(player);
+  if (act.canceled || act.selection === undefined) return;
+  if (act.selection === 0) {
+    saveAreaRecordOnly(template.label, key.toUpperCase(), template.label, origin, p2);
+    player.sendMessage(`§a[BlockCraft] §fSaved template §e${template.label} §7(${template.w}×${template.l}×${template.h})§f.`);
+    return await openSavedAreasMenu(player);
+  } else if (act.selection === 1) {
+    const state = getOrCreateState(player.id);
+    applySelectionBoxOnly(player, state, template.label, origin, p2);
     return;
   }
-  const chosen = list[res.selection];
-  pushUndo(state);
-  state.pos1 = chosen.pos1;
-  state.pos2 = chosen.pos2;
-  state.marked = true;
-  state.showSelection = true;
-  state.forceRenderOnce = true;
-  player.sendMessage(`§a[BlockCraft] §fLoaded area §e${chosen.name}§f.`);
+  return await openBuildingTemplatesMenu(player);
+}
+
+async function openSavedAreaDetailMenu(player, area) {
+  const m = measureSelection(area.pos1, area.pos2);
+  const width = m ? m.width : area.width;
+  const length = m ? m.length : area.length;
+  const height = m ? m.height : area.height;
+  const blocks = m ? m.volume : area.blockCount;
+  const srcLabel = area.source === "android" ? "Synced from BlockCraft Android" : "Saved In-Game";
+
+  const form = new ActionFormData()
+    .title(area.name)
+    .body(
+      [
+        `§7Template: §f${area.templateLabel || "Custom Building Area"}`,
+        `§7Dimensions: §b${width}W × ${length}L × ${height}H`,
+        `§7Total Blocks: §a${blocks} blocks`,
+        `§7Source: §e${srcLabel}`,
+        `§7Saved Box: §f(${area.pos1.x},${area.pos1.y},${area.pos1.z}) → (${area.pos2.x},${area.pos2.y},${area.pos2.z})`
+      ].join("\n")
+    )
+    .button("Apply at Saved Coordinates")
+    .button("Apply at My Position")
+    .button("Delete Saved Area")
+    .button("Back");
+
+  const res = await form.show(player);
+  if (res.canceled || res.selection === undefined) return;
+  const state = getOrCreateState(player.id);
+  switch (res.selection) {
+    case 0:
+      applySelectionBoxOnly(player, state, area.name, area.pos1, area.pos2);
+      return;
+    case 1: {
+      const loc = player.location;
+      const origin = { x: Math.floor(loc.x), y: clampY(loc.y), z: Math.floor(loc.z) };
+      const p2 = {
+        x: origin.x + Math.max(1, width) - 1,
+        y: clampY(origin.y + Math.max(1, height) - 1),
+        z: origin.z + Math.max(1, length) - 1
+      };
+      applySelectionBoxOnly(player, state, area.name, origin, p2);
+      return;
+    }
+    case 2:
+      deleteSavedAreaEntry(area);
+      player.sendMessage(`§e[BlockCraft] §fDeleted saved area §e${area.name}§f.`);
+      return await openSavedAreasMenu(player);
+    case 3:
+    default:
+      return await openSavedAreasMenu(player);
+  }
+}
+
+async function openSavedAreasMenu(player) {
+  const list = loadSavedAreas();
+  const body = list.length === 0
+    ? "No saved building areas yet.\n\nSave a House/Farm template or 3D selection in BlockCraft Android and re-import .mcaddon, or save your current selection right here."
+    : `Found ${list.length} saved building area(s). Tap any area to view details and Apply or Back.`;
+
+  const form = new ActionFormData()
+    .title("Saved Building Areas")
+    .body(body);
+
+  list.forEach((a) => {
+    const tag = a.source === "android" ? "App" : "World";
+    form.button(`${a.name}\n${a.width}×${a.length}×${a.height} (${a.blockCount} blks) [${tag}]`);
+  });
+  form.button("+ Save Current Selection");
+  form.button("Building Templates (Houses & Farms)");
+  form.button("Back");
+
+  const res = await form.show(player);
+  if (res.canceled || res.selection === undefined) return;
+
+  if (res.selection < list.length) {
+    return await openSavedAreaDetailMenu(player, list[res.selection]);
+  }
+  if (res.selection === list.length) {
+    return await openSaveCurrentSelectionModal(player);
+  }
+  if (res.selection === list.length + 1) {
+    return await openBuildingTemplatesMenu(player);
+  }
+  return await openMainMenu(player);
 }
 
 function sendHelp(player) {
@@ -982,17 +1265,13 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
             player.sendMessage("§e[BlockCraft] §fSelection is locked. Use !bc unlock first.");
             break;
           }
-          const p = PRESETS[arg.toLowerCase()];
+          const key = arg.toLowerCase() === "house" ? "compact_modern_house" : arg.toLowerCase();
+          const p = PRESETS[key];
           if (!p) {
-            player.sendMessage("§cPresets: house, zombie_farm, cow_farm, iron_farm, crop_farm, custom");
+            player.sendMessage("§cPresets: small_starter_house, compact_modern_house, medium_modern_house, large_compact_house, zombie_farm, cow_farm, iron_farm, crop_farm, custom");
           } else {
-            pushUndo(state);
-            state.pos1 = pos;
-            state.pos2 = { x: pos.x + p.w - 1, y: Math.min(WORLD_MAX_Y, pos.y + p.h - 1), z: pos.z + p.l - 1 };
-            state.marked = true;
-            state.showSelection = true;
-            state.forceRenderOnce = true;
-            player.sendMessage(`§a[BlockCraft] §fApplied preset §e${p.label} §7(${p.w}×${p.l}×${p.h})`);
+            const p2 = { x: pos.x + p.w - 1, y: Math.min(WORLD_MAX_Y, pos.y + p.h - 1), z: pos.z + p.l - 1 };
+            applySelectionBoxOnly(player, state, p.label, pos, p2);
           }
           break;
         }
@@ -1001,11 +1280,10 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
             player.sendMessage("§cSet Point A and Point B first.");
             break;
           }
-          const name = arg || `Area_${Date.now() % 10000}`;
-          const list = loadSavedAreas().filter((a) => a.name.toLowerCase() !== name.toLowerCase());
-          list.unshift({ name, pos1: state.pos1, pos2: state.pos2 });
-          saveAreasList(list);
-          player.sendMessage(`§a[BlockCraft] §fSaved area §e${name}§f.`);
+          const saved = saveAreaRecordOnly(arg, "CUSTOM", "Saved 3D Selection", state.pos1, state.pos2);
+          if (saved) {
+            player.sendMessage(`§a[BlockCraft] §fSaved area §e${saved.name} §7(${saved.width}×${saved.length}×${saved.height} • ${saved.blockCount} blocks)§f.`);
+          }
           break;
         }
         case "load": {
@@ -1017,13 +1295,7 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
           if (!found) {
             player.sendMessage(`§cArea '${arg}' not found. Use !bc list.`);
           } else {
-            pushUndo(state);
-            state.pos1 = found.pos1;
-            state.pos2 = found.pos2;
-            state.marked = true;
-            state.showSelection = true;
-            state.forceRenderOnce = true;
-            player.sendMessage(`§a[BlockCraft] §fLoaded area §e${found.name}§f.`);
+            applySelectionBoxOnly(player, state, found.name, found.pos1, found.pos2);
           }
           break;
         }

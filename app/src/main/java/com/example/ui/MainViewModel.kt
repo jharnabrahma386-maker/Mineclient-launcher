@@ -143,6 +143,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAddonExporting = MutableStateFlow(false)
     val isAddonExporting: StateFlow<Boolean> = _isAddonExporting.asStateFlow()
 
+    private val _addonNeedsResync = MutableStateFlow(false)
+    val addonNeedsResync: StateFlow<Boolean> = _addonNeedsResync.asStateFlow()
+
     private val _cacheStatusText = MutableStateFlow<String?>(null)
     val cacheStatusText: StateFlow<String?> = _cacheStatusText.asStateFlow()
 
@@ -514,10 +517,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lengthZ: Int = preset.defaultLengthZ,
         heightY: Int = preset.defaultHeightY
     ) {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to apply a template.")
+            return
+        }
         mutateSelection { it.applyPreset(preset, widthX, lengthZ, heightY) }
-        emitMessage("Applied ${preset.label} (${widthX}×${lengthZ}×${heightY})")
+        val blocks = widthX.coerceAtLeast(1).toLong() * lengthZ.coerceAtLeast(1).toLong() * heightY.coerceAtLeast(1).toLong()
+        emitMessage("Applied ${preset.label} (${widthX}×${lengthZ}×${heightY} • $blocks blocks)")
     }
 
+    /**
+     * Saves a building template (or customized W×L×H) into Saved Building Areas ONLY.
+     * Never changes active selection (pos1/pos2/isAreaSelected/isMarked) or triggers Apply.
+     */
+    fun savePresetBuildingArea(
+        name: String,
+        presetType: BuildingPresetType,
+        widthX: Int = presetType.defaultWidthX,
+        lengthZ: Int = presetType.defaultLengthZ,
+        heightY: Int = presetType.defaultHeightY
+    ) {
+        val prev = _selectionState.value
+        val next = prev.savePresetWithoutApplying(
+            name = name,
+            preset = presetType,
+            widthX = widthX,
+            lengthZ = lengthZ,
+            heightY = heightY
+        )
+        mutateSelection { it.copy(savedAreas = next.savedAreas) }
+        val savedEntry = next.savedAreas.firstOrNull()
+        persistAndStageAddonSync(next.savedAreas)
+        val dimText = "${widthX.coerceAtLeast(1)}×${lengthZ.coerceAtLeast(1)}×${heightY.coerceAtLeast(1)}"
+        emitMessage("Saved '${savedEntry?.name ?: name}' ($dimText). Package updated — tap 'Sync .mcaddon to Minecraft' to refresh in-game.")
+    }
+
+    /**
+     * Saves the active Position 1 → Position 2 selection ONLY.
+     * Does not modify selection state or trigger Apply.
+     */
     fun saveCurrentSelectedArea(name: String, presetType: BuildingPresetType = BuildingPresetType.CUSTOM) {
         val st = _selectionState.value
         val p1 = st.pos1
@@ -538,30 +576,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         val updated = listOf(newArea) + st.savedAreas.filterNot { it.name.equals(cleanName, ignoreCase = true) }
         mutateSelection { it.copy(savedAreas = updated) }
-        viewModelScope.launch { settingsRepo.saveBuildingAreas(updated) }
-        emitMessage("Saved building area: $cleanName")
+        persistAndStageAddonSync(updated)
+        emitMessage("Saved '$cleanName'. Updated local .mcaddon — re-import into Minecraft to sync.")
     }
 
+    /**
+     * Applies an existing saved building area onto the active 3D selection & HUD ONLY.
+     * Never creates duplicate saved records.
+     */
     fun loadSavedArea(area: SavedBuildingArea) {
-        mutateSelection {
-            it.copy(
-                pos1 = area.pos1,
-                pos2 = area.pos2,
-                isAreaSelected = true,
-                isMarked = true,
-                isVisible = true,
-                selectionColorHex = area.colorHex,
-                selectionTransparency = area.transparency
-            )
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to apply a saved area.")
+            return
         }
-        emitMessage("Loaded area: ${area.name}")
+        mutateSelection { it.applySavedArea(area) }
+        val m = area.measure()
+        emitMessage("Applied saved area '${area.name}' (${m.widthX}×${m.lengthZ}×${m.heightY} • ${m.totalSelectedBlocks} blks)")
     }
 
     fun deleteSavedArea(areaId: String) {
         val updated = _selectionState.value.savedAreas.filterNot { it.id == areaId }
         mutateSelection { it.copy(savedAreas = updated) }
-        viewModelScope.launch { settingsRepo.saveBuildingAreas(updated) }
+        persistAndStageAddonSync(updated)
         emitMessage("Deleted saved area.")
+    }
+
+    private fun persistAndStageAddonSync(updated: List<SavedBuildingArea>) {
+        _addonNeedsResync.value = true
+        viewModelScope.launch {
+            settingsRepo.saveBuildingAreas(updated)
+            val cfg = settings.value.overlayConfig
+            val sel = _selectionState.value
+            val built = addonManager.buildMcAddonFile(
+                overlayConfig = cfg,
+                selectionColorHex = sel.selectionColorHex,
+                selectionTransparency = sel.selectionTransparency,
+                savedAreas = updated
+            )
+            built.onSuccess { file ->
+                pendingAddonFile = file
+                _addonValidation.value = addonManager.validateAddonArchive(file)
+            }
+        }
     }
 
     // ---- Minecraft Bedrock 1.26.66 Add-on (.mcaddon) ----
@@ -583,6 +639,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onSuccess { res ->
                 pendingAddonFile = res.file
                 _addonValidation.value = res.validation
+                _addonNeedsResync.value = false
                 settingsRepo.saveAddonStatus(
                     AddonStatusInfo(
                         installState = AddonInstallState.EXPORTED_AWAITING_CONFIRMATION,
@@ -614,6 +671,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { file ->
                 pendingAddonFile = file
                 _addonValidation.value = addonManager.validateAddonArchive(file)
+                _addonNeedsResync.value = false
                 onReady(file.name)
             }.onFailure { err ->
                 emitMessage("Could not build .mcaddon: ${err.localizedMessage}")
@@ -626,6 +684,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val res = addonManager.copyAddonToUri(file, uri)
             res.onSuccess {
+                _addonNeedsResync.value = false
                 settingsRepo.saveAddonStatus(
                     AddonStatusInfo(
                         installState = AddonInstallState.EXPORTED_AWAITING_CONFIRMATION,

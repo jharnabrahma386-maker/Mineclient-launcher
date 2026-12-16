@@ -135,13 +135,36 @@ enum class BuildingPresetType(
     val defaultLengthZ: Int,
     val defaultHeightY: Int,
     val defaultColorHex: Int,
-    val notes: String
+    val notes: String,
+    val isHouseTemplate: Boolean = false
 ) {
-    HOUSE(
-        "House Building Area",
-        16, 16, 12,
+    SMALL_STARTER_HOUSE(
+        "Small Starter House",
+        8, 8, 5,
         0xFF29B6F6.toInt(),
-        "Fits 1 full 16×16 chunk footprint with 12-block roof clearance"
+        "Practical 8×8 starter cottage footprint with 5-block walls & roof",
+        isHouseTemplate = true
+    ),
+    COMPACT_MODERN_HOUSE(
+        "Compact Modern House",
+        10, 10, 6,
+        0xFF26C6DA.toInt(),
+        "Balanced 10×10 2-story modern house layout",
+        isHouseTemplate = true
+    ),
+    MEDIUM_MODERN_HOUSE(
+        "Medium Modern House",
+        12, 12, 8,
+        0xFF42A5F5.toInt(),
+        "Spacious 12×12 multi-room family home with 2 full floors",
+        isHouseTemplate = true
+    ),
+    LARGE_COMPACT_HOUSE(
+        "Large Compact House",
+        12, 12, 9,
+        0xFF5C6BC0.toInt(),
+        "Tall 12×12 compact estate with loft & pitched roof clearance",
+        isHouseTemplate = true
     ),
     ZOMBIE_FARM(
         "Zombie Farm Building Area",
@@ -172,7 +195,18 @@ enum class BuildingPresetType(
         32, 32, 16,
         0xFFAB47BC.toInt(),
         "2×2 chunk custom multi-chunk build zone"
-    )
+    );
+
+    val defaultBlockCount: Long
+        get() = defaultWidthX.toLong() * defaultLengthZ.toLong() * defaultHeightY.toLong()
+
+    companion object {
+        val houseTemplates: List<BuildingPresetType>
+            get() = entries.filter { it.isHouseTemplate }
+
+        val farmAndCustomTemplates: List<BuildingPresetType>
+            get() = entries.filterNot { it.isHouseTemplate }
+    }
 }
 
 data class SavedBuildingArea(
@@ -328,6 +362,7 @@ data class BlockSelectionState(
         lengthZ: Int = preset.defaultLengthZ,
         heightY: Int = preset.defaultHeightY
     ): BlockSelectionState {
+        if (isLocked) return this
         val origin = playerPos
         val p2 = BlockPos(
             x = origin.x + (widthX.coerceAtLeast(1) - 1),
@@ -344,6 +379,55 @@ data class BlockSelectionState(
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
+    }
+
+    fun applySavedArea(area: SavedBuildingArea): BlockSelectionState {
+        if (isLocked) return this
+        return copy(
+            pos1 = area.pos1,
+            pos2 = area.pos2,
+            isAreaSelected = true,
+            isMarked = true,
+            isVisible = true,
+            selectionColorHex = area.colorHex,
+            selectionTransparency = area.transparency,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
+
+    /**
+     * Persists a template or custom dimensions into savedAreas WITHOUT mutating active pos1/pos2/selection state.
+     */
+    fun savePresetWithoutApplying(
+        name: String,
+        preset: BuildingPresetType,
+        widthX: Int = preset.defaultWidthX,
+        lengthZ: Int = preset.defaultLengthZ,
+        heightY: Int = preset.defaultHeightY,
+        id: String = "area_${System.currentTimeMillis()}"
+    ): BlockSelectionState {
+        val origin = playerPos
+        val cleanW = widthX.coerceAtLeast(1)
+        val cleanL = lengthZ.coerceAtLeast(1)
+        val cleanH = heightY.coerceAtLeast(1)
+        val p2 = BlockPos(
+            x = origin.x + (cleanW - 1),
+            y = (origin.y + (cleanH - 1)).coerceAtMost(BlockPos.WORLD_MAX_Y),
+            z = origin.z + (cleanL - 1)
+        )
+        val cleanName = name.trim().ifEmpty { "${preset.label} (${cleanW}×${cleanL}×${cleanH})" }
+        val newArea = SavedBuildingArea(
+            id = id,
+            name = cleanName,
+            presetType = preset,
+            pos1 = origin,
+            pos2 = p2,
+            colorHex = preset.defaultColorHex,
+            transparency = selectionTransparency
+        )
+        val updated = listOf(newArea) + savedAreas.filterNot { it.name.equals(cleanName, ignoreCase = true) }
+        return copy(savedAreas = updated)
     }
 
     fun formatCoordinatesSummary(): String {
