@@ -85,6 +85,32 @@ function closestPaletteIndex(rgba, fallbackIdx) {
   return bestIdx;
 }
 
+const ANCHOR_MODES = [
+  { id: "PLAYER_FEET", label: "Player Feet / Ground Anchor" },
+  { id: "CHUNK_CORNER", label: "Chunk Corner Anchor (Min X/Z)" }
+];
+
+const ORIENTATIONS = [
+  { id: "NORTH_EAST", label: "+X, +Z (Default)", sx: 1, sz: 1 },
+  { id: "NORTH_WEST", label: "-X, +Z", sx: -1, sz: 1 },
+  { id: "SOUTH_EAST", label: "+X, -Z", sx: 1, sz: -1 },
+  { id: "SOUTH_WEST", label: "-X, -Z", sx: -1, sz: -1 }
+];
+
+function getAnchorIndex(id) {
+  const idx = ANCHOR_MODES.findIndex((m) => m.id === id);
+  return idx >= 0 ? idx : 0;
+}
+
+function getOrientationObj(id) {
+  return ORIENTATIONS.find((o) => o.id === id) || ORIENTATIONS[0];
+}
+
+function getOrientationIndex(id) {
+  const idx = ORIENTATIONS.findIndex((o) => o.id === id);
+  return idx >= 0 ? idx : 0;
+}
+
 function getOrCreateState(playerId) {
   if (!playerStates.has(playerId)) {
     const xRgba = DEFAULT_CONFIG.chunkColorRgba ?? COLOR_PALETTE[0].rgba;
@@ -113,6 +139,11 @@ function getOrCreateState(playerId) {
       showSelection: true,
       isLocked: false,
       ecoMode: Boolean(DEFAULT_CONFIG.ecoFriendlyMode),
+      anchorMode: "PLAYER_FEET",
+      orientation: "NORTH_EAST",
+      singleChunkMode: false,
+      applyTargetKind: "NONE",
+      applySourceName: "",
       colorXIdx: closestPaletteIndex(xRgba, 0),
       colorZIdx: closestPaletteIndex(zRgba, 1),
       colorYIdx: closestPaletteIndex(yRgba, 2),
@@ -200,6 +231,42 @@ function getChunkBounds(x, z) {
   };
 }
 
+function getPlayerFeetPos(player) {
+  const loc = player.location;
+  return {
+    x: Math.floor(loc.x),
+    y: clampY(Math.floor(loc.y)),
+    z: Math.floor(loc.z)
+  };
+}
+
+function computeTargetBox(origin, widthX, lengthZ, heightY, anchorMode, orientationId) {
+  const w = Math.max(1, Math.floor(widthX));
+  const l = Math.max(1, Math.floor(lengthZ));
+  const h = Math.max(1, Math.floor(heightY));
+  const orient = getOrientationObj(orientationId);
+  const baseY = clampY(origin.y);
+  const cb = getChunkBounds(origin.x, origin.z);
+  const baseX = anchorMode === "CHUNK_CORNER" ? cb.minX : Math.floor(origin.x);
+  const baseZ = anchorMode === "CHUNK_CORNER" ? cb.minZ : Math.floor(origin.z);
+  return {
+    pos1: { x: baseX, y: baseY, z: baseZ },
+    pos2: {
+      x: baseX + orient.sx * (w - 1),
+      y: clampY(baseY + (h - 1)),
+      z: baseZ + orient.sz * (l - 1)
+    }
+  };
+}
+
+function checkSingleChunkWarning(pos1, pos2, singleChunkMode) {
+  if (!singleChunkMode || !pos1 || !pos2) return null;
+  const m = measureSelection(pos1, pos2);
+  if (!m) return null;
+  if (m.chunks <= 1 && m.width <= CHUNK_SIZE && m.length <= CHUNK_SIZE) return null;
+  return `Single Chunk Mode Warning: ${m.width}×${m.length}×${m.height} spans ${m.chunks} Chunks (${m.minCx},${m.minCz} -> ${m.maxCx},${m.maxCz}) and exceeds 16×16!`;
+}
+
 // Camera direction raycasting with full null/undefined safety
 function getTargetBlockPosition(player, maxDistance = RAYCAST_MAX_DISTANCE) {
   try {
@@ -211,7 +278,7 @@ function getTargetBlockPosition(player, maxDistance = RAYCAST_MAX_DISTANCE) {
     if (hit && hit.block && hit.block.location) {
       const l = hit.block.location;
       return {
-        pos: { x: Math.floor(l.x), y: Math.floor(l.y), z: Math.floor(l.z) },
+        pos: { x: Math.floor(l.x), y: clampY(Math.floor(l.y)), z: Math.floor(l.z) },
         viaRaycast: true,
         typeId: hit.block.typeId ?? "block"
       };
@@ -219,9 +286,8 @@ function getTargetBlockPosition(player, maxDistance = RAYCAST_MAX_DISTANCE) {
   } catch {
     // Fallback cleanly if raycast is unavailable or crosses unloaded chunk
   }
-  const loc = player.location;
   return {
-    pos: { x: Math.floor(loc.x), y: Math.floor(loc.y), z: Math.floor(loc.z) },
+    pos: getPlayerFeetPos(player),
     viaRaycast: false,
     typeId: "player_feet"
   };
@@ -246,6 +312,8 @@ function normalizeSavedArea(entry, fallbackSource = "ingame") {
   const id = typeof entry.id === "string" && entry.id.trim().length > 0
     ? entry.id.trim()
     : `area_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+  const anchorMode = entry.anchorMode === "CHUNK_CORNER" ? "CHUNK_CORNER" : "PLAYER_FEET";
+  const orientation = getOrientationObj(entry.orientation).id;
   return {
     id,
     name,
@@ -257,6 +325,9 @@ function normalizeSavedArea(entry, fallbackSource = "ingame") {
     length: m.length,
     height: m.height,
     blockCount: m.volume,
+    anchorMode,
+    orientation,
+    singleChunkMode: Boolean(entry.singleChunkMode),
     createdAtMs: Number(entry.createdAtMs) || 0,
     source: typeof entry.source === "string" ? entry.source : fallbackSource,
     pos1: p1,
@@ -358,120 +429,114 @@ function safeSpawnParticle(dimension, id, loc, molang) {
   }
 }
 
-function spawnLineX(dim, id, x0, x1, y, z, step, molang, thicken) {
-  for (let x = x0; x <= x1 + 0.001; x += step) {
-    const cx = x > x1 ? x1 : x;
-    safeSpawnParticle(dim, id, { x: cx, y, z }, molang);
-    if (thicken) {
-      safeSpawnParticle(dim, id, { x: cx, y: y + 0.07, z }, molang);
-    }
+// -----------------------------------------------------------------------------
+// REAL 1x1x1 BLOCK-SCALE CONNECTED 3D LATTICE RENDERERS (UNIT STEP = 1 BLOCK)
+// Every tile is [0.5, 0.5] billboard (= 1.0x1.0 block) centered at (bx + 0.5, by + 0.5, bz + 0.5)
+// -----------------------------------------------------------------------------
+
+function spawnUnitLineX(dim, id, bx0, bx1, by, bz, molang, intStep = 1) {
+  const s = Math.max(1, Math.floor(intStep));
+  for (let bx = bx0; bx <= bx1; bx += s) {
+    safeSpawnParticle(dim, id, { x: bx + 0.5, y: by + 0.5, z: bz + 0.5 }, molang);
+  }
+  if ((bx1 - bx0) % s !== 0) {
+    safeSpawnParticle(dim, id, { x: bx1 + 0.5, y: by + 0.5, z: bz + 0.5 }, molang);
   }
 }
 
-function spawnLineZ(dim, id, x, y, z0, z1, step, molang, thicken) {
-  for (let z = z0; z <= z1 + 0.001; z += step) {
-    const cz = z > z1 ? z1 : z;
-    safeSpawnParticle(dim, id, { x, y, z: cz }, molang);
-    if (thicken) {
-      safeSpawnParticle(dim, id, { x, y: y + 0.07, z: cz }, molang);
-    }
+function spawnUnitLineZ(dim, id, bx, by, bz0, bz1, molang, intStep = 1) {
+  const s = Math.max(1, Math.floor(intStep));
+  for (let bz = bz0; bz <= bz1; bz += s) {
+    safeSpawnParticle(dim, id, { x: bx + 0.5, y: by + 0.5, z: bz + 0.5 }, molang);
+  }
+  if ((bz1 - bz0) % s !== 0) {
+    safeSpawnParticle(dim, id, { x: bx + 0.5, y: by + 0.5, z: bz1 + 0.5 }, molang);
   }
 }
 
-function spawnColumnY(dim, id, x, y0, y1, z, step, molang, thicken) {
-  for (let y = y0; y <= y1 + 0.001; y += step) {
-    const cy = y > y1 ? y1 : y;
-    safeSpawnParticle(dim, id, { x, y: cy, z }, molang);
-    if (thicken) {
-      safeSpawnParticle(dim, id, { x: x + 0.06, y: cy, z: z + 0.06 }, molang);
-    }
+function spawnUnitColumnY(dim, id, bx, by0, by1, bz, molang, intStep = 1) {
+  const s = Math.max(1, Math.floor(intStep));
+  for (let by = by0; by <= by1; by += s) {
+    safeSpawnParticle(dim, id, { x: bx + 0.5, y: by + 0.5, z: bz + 0.5 }, molang);
+  }
+  if ((by1 - by0) % s !== 0) {
+    safeSpawnParticle(dim, id, { x: bx + 0.5, y: by1 + 0.5, z: bz + 0.5 }, molang);
   }
 }
 
-function buildRowLevels(yStart, yEnd, anchorY, rowStep, show3DGrid, eco) {
+function buildIntegerRowLevels(yStart, yEnd, groundY, rowPitch, show3DGrid, eco) {
   const levels = [];
-  const addUnique = (val) => {
-    const clamped = Math.max(yStart, Math.min(yEnd, val));
-    if (!levels.some((existing) => Math.abs(existing - clamped) < 0.75)) {
-      levels.push(clamped);
-    }
+  const addInt = (val) => {
+    const iv = Math.max(yStart, Math.min(yEnd, Math.floor(val)));
+    if (!levels.includes(iv)) levels.push(iv);
   };
-
-  addUnique(anchorY);
+  addInt(groundY);
+  addInt(yStart);
+  addInt(yEnd);
   if (!show3DGrid) {
-    if (yEnd - yStart >= 2) {
-      addUnique(Math.min(yEnd, anchorY + (eco ? 4 : 6)));
-    }
-    return levels;
+    if (yEnd - yStart >= 2) addInt(groundY + (eco ? 4 : 3));
+    return levels.sort((a, b) => a - b);
   }
-
-  if (!eco && yEnd - yStart >= 2) {
-    addUnique(anchorY + 2);
+  const pitch = Math.max(1, Math.floor(rowPitch));
+  const firstTier = Math.ceil(yStart / pitch) * pitch;
+  for (let ly = firstTier; ly <= yEnd; ly += pitch) {
+    addInt(ly);
   }
-  const firstTier = Math.ceil(yStart / rowStep) * rowStep;
-  for (let ly = firstTier; ly <= yEnd + 0.001; ly += rowStep) {
-    addUnique(ly + 0.05);
-  }
-  addUnique(yEnd);
-  return levels;
+  return levels.sort((a, b) => a - b);
 }
 
-// 4-edge wall-like connected columns & rows in real 3D world space (0.2 tight step when Performance Mode OFF)
+// 1x1x1 block-scale connected 3D Chunk Border grid around player's current 16x16 Chunk
 function renderChunkBorders(player, bx, by, bz, state) {
   const dim = player.dimension;
   const cb = getChunkBounds(bx, bz); // Math.floor(coord / 16) * 16 (negative-safe)
   const minX = cb.minX;
-  const maxX = cb.maxX; // minX + 16
+  const maxBlockX = cb.maxBlockX; // minX + 15
   const minZ = cb.minZ;
-  const maxZ = cb.maxZ; // minZ + 16
+  const maxBlockZ = cb.maxBlockZ; // minZ + 15
 
   const eco = state.ecoMode;
-  const lineStep = eco ? 0.75 : 0.2;
   const yDown = eco ? 4 : 6;
   const yUp = eco ? 6 : 10;
   const yStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - yDown));
   const yEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + yUp));
   if (yEnd < yStart) return;
 
-  const anchorY = Math.max(yStart, Math.min(yEnd, clampY(by) + 0.1));
-  const rowLevels = buildRowLevels(yStart, yEnd, anchorY, eco ? 5 : 4, state.show3DGrid, eco);
+  const rowLevels = buildIntegerRowLevels(yStart, yEnd, by, eco ? 4 : 2, state.show3DGrid, eco);
 
-  // Horizontal X & Z Rows along the 4 outer chunk edges
+  // Connected Horizontal X (Green) & Z (Red) 1x1x1 Block Rows along all 4 chunk walls
   for (let r = 0; r < rowLevels.length; r++) {
     const ry = rowLevels[r];
-    const isPrimaryRail = !eco && Math.abs(ry - anchorY) < 0.8;
     if (state.showEdgeX) {
-      spawnLineX(dim, "blockcraft:chunk_border", minX, maxX, ry, minZ, lineStep, state.varsX, isPrimaryRail);
-      spawnLineX(dim, "blockcraft:chunk_border", minX, maxX, ry, maxZ, lineStep, state.varsX, isPrimaryRail);
+      spawnUnitLineX(dim, "blockcraft:chunk_border", minX, maxBlockX, ry, minZ, state.varsX, 1);
+      spawnUnitLineX(dim, "blockcraft:chunk_border", minX, maxBlockX, ry, maxBlockZ, state.varsX, 1);
     }
     if (state.showEdgeZ) {
-      spawnLineZ(dim, "blockcraft:chunk_border", minX, ry, minZ, maxZ, lineStep, state.varsZ, isPrimaryRail);
-      spawnLineZ(dim, "blockcraft:chunk_border", maxX, ry, minZ, maxZ, lineStep, state.varsZ, isPrimaryRail);
+      spawnUnitLineZ(dim, "blockcraft:chunk_border", minX, ry, minZ, maxBlockZ, state.varsZ, 1);
+      spawnUnitLineZ(dim, "blockcraft:chunk_border", maxBlockX, ry, minZ, maxBlockZ, state.varsZ, 1);
     }
   }
 
-  // Thick Vertical Columns along all 4 outer chunk edges + reinforced 4 corners
+  // Connected 1x1x1 Vertical Columns intersecting the Horizontal Rows at exact block centers
   if (state.showHeightY) {
-    const cornerYStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - (eco ? 6 : 8)));
-    const cornerYEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + (eco ? 8 : 12)));
-    const cornerThicken = !eco;
+    const cornerYStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - (eco ? 5 : 8)));
+    const cornerYEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + (eco ? 7 : 12)));
 
-    // 4 primary Y corner pillars (Yellow by default)
-    spawnColumnY(dim, "blockcraft:chunk_border", minX, cornerYStart, cornerYEnd, minZ, lineStep, state.varsY, cornerThicken);
-    spawnColumnY(dim, "blockcraft:chunk_border", maxX, cornerYStart, cornerYEnd, minZ, lineStep, state.varsY, cornerThicken);
-    spawnColumnY(dim, "blockcraft:chunk_border", minX, cornerYStart, cornerYEnd, maxZ, lineStep, state.varsY, cornerThicken);
-    spawnColumnY(dim, "blockcraft:chunk_border", maxX, cornerYStart, cornerYEnd, maxZ, lineStep, state.varsY, cornerThicken);
+    // 4 Y corner pillars (Yellow by default)
+    spawnUnitColumnY(dim, "blockcraft:chunk_border", minX, cornerYStart, cornerYEnd, minZ, state.varsY, 1);
+    spawnUnitColumnY(dim, "blockcraft:chunk_border", maxBlockX, cornerYStart, cornerYEnd, minZ, state.varsY, 1);
+    spawnUnitColumnY(dim, "blockcraft:chunk_border", minX, cornerYStart, cornerYEnd, maxBlockZ, state.varsY, 1);
+    spawnUnitColumnY(dim, "blockcraft:chunk_border", maxBlockX, cornerYStart, cornerYEnd, maxBlockZ, state.varsY, 1);
 
-    // Connected edge wall columns at regular intervals along all 4 outer sides
-    const colOffsets = eco ? [8] : [4, 8, 12];
+    // Regular intermediate grid columns along all 4 outer chunk faces
+    const colOffsets = eco ? [4, 8, 12] : [2, 4, 6, 8, 10, 12, 14];
     for (const off of colOffsets) {
       if (state.showEdgeX) {
-        spawnColumnY(dim, "blockcraft:chunk_border", minX + off, yStart, yEnd, minZ, lineStep, state.varsX, false);
-        spawnColumnY(dim, "blockcraft:chunk_border", minX + off, yStart, yEnd, maxZ, lineStep, state.varsX, false);
+        spawnUnitColumnY(dim, "blockcraft:chunk_border", minX + off, yStart, yEnd, minZ, state.varsX, 1);
+        spawnUnitColumnY(dim, "blockcraft:chunk_border", minX + off, yStart, yEnd, maxBlockZ, state.varsX, 1);
       }
       if (state.showEdgeZ) {
-        spawnColumnY(dim, "blockcraft:chunk_border", minX, yStart, yEnd, minZ + off, lineStep, state.varsZ, false);
-        spawnColumnY(dim, "blockcraft:chunk_border", maxX, yStart, yEnd, minZ + off, lineStep, state.varsZ, false);
+        spawnUnitColumnY(dim, "blockcraft:chunk_border", minX, yStart, yEnd, minZ + off, state.varsZ, 1);
+        spawnUnitColumnY(dim, "blockcraft:chunk_border", maxBlockX, yStart, yEnd, minZ + off, state.varsZ, 1);
       }
     }
   }
@@ -483,23 +548,22 @@ function renderRegionGrid64(player, bx, by, bz, state) {
   const rz = floorDiv(bz, REGION_SIZE);
   const minX = rx * REGION_SIZE;
   const minZ = rz * REGION_SIZE;
-  const maxX = minX + REGION_SIZE;
-  const maxZ = minZ + REGION_SIZE;
-  const step = state.ecoMode ? 2.0 : 0.75;
-  const ringY = by + 0.35;
+  const maxBlockX = minX + REGION_SIZE - 1;
+  const maxBlockZ = minZ + REGION_SIZE - 1;
+  const step = state.ecoMode ? 2 : 1;
+  const ringY = clampY(by);
   const yStart = Math.max(state.chunkYMin, Math.max(WORLD_MIN_Y, by - 12));
   const yEnd = Math.min(state.chunkYMax, Math.min(WORLD_MAX_Y, by + 24));
 
-  spawnLineX(dim, "blockcraft:region_border", minX, maxX, ringY, minZ, step, state.varsRegion, false);
-  spawnLineX(dim, "blockcraft:region_border", minX, maxX, ringY, maxZ, step, state.varsRegion, false);
-  spawnLineZ(dim, "blockcraft:region_border", minX, ringY, minZ, maxZ, step, state.varsRegion, false);
-  spawnLineZ(dim, "blockcraft:region_border", maxX, ringY, minZ, maxZ, step, state.varsRegion, false);
+  spawnUnitLineX(dim, "blockcraft:region_border", minX, maxBlockX, ringY, minZ, state.varsRegion, step);
+  spawnUnitLineX(dim, "blockcraft:region_border", minX, maxBlockX, ringY, maxBlockZ, state.varsRegion, step);
+  spawnUnitLineZ(dim, "blockcraft:region_border", minX, ringY, minZ, maxBlockZ, state.varsRegion, step);
+  spawnUnitLineZ(dim, "blockcraft:region_border", maxBlockX, ringY, minZ, maxBlockZ, state.varsRegion, step);
 
-  const colStep = state.ecoMode ? 2.0 : 0.75;
-  spawnColumnY(dim, "blockcraft:region_border", minX, yStart, yEnd, minZ, colStep, state.varsRegion, false);
-  spawnColumnY(dim, "blockcraft:region_border", maxX, yStart, yEnd, minZ, colStep, state.varsRegion, false);
-  spawnColumnY(dim, "blockcraft:region_border", minX, yStart, yEnd, maxZ, colStep, state.varsRegion, false);
-  spawnColumnY(dim, "blockcraft:region_border", maxX, yStart, yEnd, maxZ, colStep, state.varsRegion, false);
+  spawnUnitColumnY(dim, "blockcraft:region_border", minX, yStart, yEnd, minZ, state.varsRegion, step);
+  spawnUnitColumnY(dim, "blockcraft:region_border", maxBlockX, yStart, yEnd, minZ, state.varsRegion, step);
+  spawnUnitColumnY(dim, "blockcraft:region_border", minX, yStart, yEnd, maxBlockZ, state.varsRegion, step);
+  spawnUnitColumnY(dim, "blockcraft:region_border", maxBlockX, yStart, yEnd, maxBlockZ, state.varsRegion, step);
 }
 
 function renderBlockGrid1x1(player, bx, by, bz, state) {
@@ -507,16 +571,16 @@ function renderBlockGrid1x1(player, bx, by, bz, state) {
   const minX = floorDiv(bx, CHUNK_SIZE) * CHUNK_SIZE;
   const minZ = floorDiv(bz, CHUNK_SIZE) * CHUNK_SIZE;
   const step = state.ecoMode ? 2 : 1;
-  const y = by + 0.08;
+  const y = clampY(by);
 
-  for (let dx = 1; dx < CHUNK_SIZE; dx += step) {
-    for (let dz = 1; dz < CHUNK_SIZE; dz += state.ecoMode ? 4 : 2) {
-      safeSpawnParticle(dim, "blockcraft:block_grid", { x: minX + dx, y, z: minZ + dz }, state.varsBlock);
+  for (let dx = 0; dx < CHUNK_SIZE; dx += step) {
+    for (let dz = 0; dz < CHUNK_SIZE; dz += step) {
+      safeSpawnParticle(dim, "blockcraft:block_grid", { x: minX + dx + 0.5, y: y + 0.5, z: minZ + dz + 0.5 }, state.varsBlock);
     }
   }
 }
 
-// Customized Selected Area (Point A to Point B) rendered with the same deep, thick, connected columns & rows
+// Selected Building Area Border using the EXACT same 1x1x1 block-scale lattice geometry
 function renderSelectionBox(player, state) {
   if (!state.showSelection || !state.pos1 || !state.pos2) return;
   const m = measureSelection(state.pos1, state.pos2);
@@ -524,75 +588,54 @@ function renderSelectionBox(player, state) {
 
   const dim = player.dimension;
   const eco = state.ecoMode;
-  const playerY = Math.floor(player.location.y);
+  const playerY = clampY(Math.floor(player.location.y));
 
   const x0 = m.minX;
-  const x1 = m.maxX + 1;
+  const x1 = m.maxX;
   const y0 = m.minY;
-  const y1 = m.maxY + 1;
+  const y1 = m.maxY;
   const z0 = m.minZ;
-  const z1 = m.maxZ + 1;
+  const z1 = m.maxZ;
 
-  const spanX = x1 - x0;
-  const spanY = y1 - y0;
-  const spanZ = z1 - z0;
+  // Clip vertical wall slice only on ultra-tall selections while preserving full ground footprint
+  const visY0 = m.height > 32 ? Math.max(y0, playerY - 12) : y0;
+  const visY1 = m.height > 32 ? Math.min(y1, playerY + 16) : y1;
+  const visSpanY = Math.max(1, visY1 - visY0 + 1);
 
-  // Clip vertical wall density near player if selection is huge, while always enclosing y0/y1 when nearby
-  const visY0 = spanY > 32 ? Math.max(y0, playerY - 12) : y0;
-  const visY1 = spanY > 32 ? Math.min(y1, playerY + 16) : y1;
-  const visSpanY = Math.max(1, visY1 - visY0);
+  const unitStepX = m.width > 48 ? Math.max(1, Math.ceil(m.width / 48)) : 1;
+  const unitStepZ = m.length > 48 ? Math.max(1, Math.ceil(m.length / 48)) : 1;
+  const unitStepY = visSpanY > 36 ? Math.max(1, Math.ceil(visSpanY / 36)) : 1;
 
-  const baseStep = eco ? 0.75 : 0.2;
-  const stepX = Math.max(baseStep, spanX / (eco ? 40 : 120));
-  const stepZ = Math.max(baseStep, spanZ / (eco ? 40 : 120));
-  const stepY = Math.max(baseStep, visSpanY / (eco ? 24 : 90));
-  const gridStepX = !eco && state.showChunks ? Math.max(0.3, stepX) : stepX;
-  const gridStepZ = !eco && state.showChunks ? Math.max(0.3, stepZ) : stepZ;
-  const gridStepY = !eco && state.showChunks ? Math.max(0.3, stepY) : stepY;
-  const thickenPrimary = !eco && spanX <= 48 && spanZ <= 48;
-
-  // 1. Primary bottom (y0) & top (y1) horizontal edges + intermediate horizontal wall rows
-  const rowStepY = eco ? Math.max(6, Math.ceil(visSpanY / 3)) : Math.max(3, Math.ceil(visSpanY / 5));
-  const yLevels = [y0];
-  if (y1 !== y0) yLevels.push(y1);
-  if (visY1 - visY0 >= 3) {
-    for (let ly = visY0 + rowStepY; ly < visY1; ly += rowStepY) {
-      if (!yLevels.some((existing) => Math.abs(existing - ly) < 1.25)) {
-        yLevels.push(ly);
-      }
-    }
-  }
+  // 1. Bottom & Top perimeter caps + regular intermediate horizontal 1x1x1 lattice rows
+  const rowPitch = eco ? Math.max(4, Math.ceil(visSpanY / 3)) : Math.max(2, Math.ceil(visSpanY / 6));
+  const yLevels = buildIntegerRowLevels(visY0, visY1, visY0, rowPitch, true, eco);
 
   for (const ry of yLevels) {
-    const isOuterCap = ry === y0 || ry === y1;
-    const sx = isOuterCap ? stepX : gridStepX;
-    const sz = isOuterCap ? stepZ : gridStepZ;
-    const thick = isOuterCap && thickenPrimary;
-    spawnLineX(dim, "blockcraft:selection_box", x0, x1, ry, z0, sx, state.varsSel, thick);
-    spawnLineX(dim, "blockcraft:selection_box", x0, x1, ry, z1, sx, state.varsSel, thick);
-    spawnLineZ(dim, "blockcraft:selection_box", x0, ry, z0, z1, sz, state.varsSel, thick);
-    spawnLineZ(dim, "blockcraft:selection_box", x1, ry, z0, z1, sz, state.varsSel, thick);
+    spawnUnitLineX(dim, "blockcraft:selection_box", x0, x1, ry, z0, state.varsSel, unitStepX);
+    if (z1 !== z0) spawnUnitLineX(dim, "blockcraft:selection_box", x0, x1, ry, z1, state.varsSel, unitStepX);
+    spawnUnitLineZ(dim, "blockcraft:selection_box", x0, ry, z0, z1, state.varsSel, unitStepZ);
+    if (x1 !== x0) spawnUnitLineZ(dim, "blockcraft:selection_box", x1, ry, z0, z1, state.varsSel, unitStepZ);
   }
 
-  // 2. 4 thickened Corner Vertical Columns
-  spawnColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z0, stepY, state.varsSel, thickenPrimary);
-  spawnColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z0, stepY, state.varsSel, thickenPrimary);
-  spawnColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z1, stepY, state.varsSel, thickenPrimary);
-  spawnColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z1, stepY, state.varsSel, thickenPrimary);
+  // 2. 4 Corner Vertical Columns at exact block centers
+  spawnUnitColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z0, state.varsSel, unitStepY);
+  if (x1 !== x0) spawnUnitColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z0, state.varsSel, unitStepY);
+  if (z1 !== z0) spawnUnitColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z1, state.varsSel, unitStepY);
+  if (x1 !== x0 && z1 !== z0) spawnUnitColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z1, state.varsSel, unitStepY);
 
-  // 3. Intermediate Vertical Wall Columns along all 4 outer sides
-  if (spanX >= 4) {
-    const colStepX = eco ? Math.max(8, Math.ceil(spanX / 3)) : Math.max(4, Math.ceil(spanX / 6));
-    for (let x = x0 + colStepX; x < x1 - 0.5; x += colStepX) {
-      spawnColumnY(dim, "blockcraft:selection_box", x, visY0, visY1, z0, gridStepY, state.varsSel, false);
-      spawnColumnY(dim, "blockcraft:selection_box", x, visY0, visY1, z1, gridStepY, state.varsSel, false);
+  // 3. Intermediate Vertical Wall Columns meeting the horizontal rows cleanly at integer centers
+  if (m.width >= 4) {
+    const colPitchX = eco ? Math.max(4, Math.ceil(m.width / 4)) : Math.max(2, Math.ceil(m.width / 8));
+    for (let bx = x0 + colPitchX; bx < x1; bx += colPitchX) {
+      spawnUnitColumnY(dim, "blockcraft:selection_box", bx, visY0, visY1, z0, state.varsSel, unitStepY);
+      if (z1 !== z0) spawnUnitColumnY(dim, "blockcraft:selection_box", bx, visY0, visY1, z1, state.varsSel, unitStepY);
     }
   }
-  if (spanZ >= 4) {
-    const colStepZ = eco ? Math.max(8, Math.ceil(spanZ / 3)) : Math.max(4, Math.ceil(spanZ / 6));
-    for (let z = z0 + colStepZ; z < z1 - 0.5; z += colStepZ) {
-      spawnColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, z, gridStepY, state.varsSel, false);
-      spawnColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, z, gridStepY, state.varsSel, false);
+  if (m.length >= 4) {
+    const colPitchZ = eco ? Math.max(4, Math.ceil(m.length / 4)) : Math.max(2, Math.ceil(m.length / 8));
+    for (let bz = z0 + colPitchZ; bz < z1; bz += colPitchZ) {
+      spawnUnitColumnY(dim, "blockcraft:selection_box", x0, visY0, visY1, bz, state.varsSel, unitStepY);
+      if (x1 !== x0) spawnUnitColumnY(dim, "blockcraft:selection_box", x1, visY0, visY1, bz, state.varsSel, unitStepY);
     }
   }
 }
@@ -754,16 +797,76 @@ async function openColorSettingsModal(player) {
   player.sendMessage(`§a[BlockCraft] §fColors: X=${names[ix]}, Z=${names[iz]}, Y=${names[iy]}, Sel=${names[isel]}`);
 }
 
+async function openPlacementOptionsModal(player) {
+  const state = getOrCreateState(player.id);
+  const form = new ModalFormData()
+    .title("Anchor, Orientation & Single Chunk")
+    .dropdown("Anchor Mode", ANCHOR_MODES.map((m) => m.label), getAnchorIndex(state.anchorMode))
+    .dropdown("Orientation", ORIENTATIONS.map((o) => o.label), getOrientationIndex(state.orientation))
+    .toggle("Single Chunk Mode (Warn on multi-chunk)", state.singleChunkMode);
+
+  const res = await form.show(player);
+  if (res.canceled || !res.formValues) return await openSelectionMenu(player);
+  const aIdx = Math.max(0, Math.min(ANCHOR_MODES.length - 1, Number(res.formValues[0]) || 0));
+  const oIdx = Math.max(0, Math.min(ORIENTATIONS.length - 1, Number(res.formValues[1]) || 0));
+  state.anchorMode = ANCHOR_MODES[aIdx].id;
+  state.orientation = ORIENTATIONS[oIdx].id;
+  state.singleChunkMode = Boolean(res.formValues[2]);
+  const warn = checkSingleChunkWarning(state.pos1, state.pos2, state.singleChunkMode);
+  player.sendMessage(`§a[BlockCraft] §fAnchor: §b${ANCHOR_MODES[aIdx].label} §7| Orientation: §b${ORIENTATIONS[oIdx].label}`);
+  if (warn) player.sendMessage(`§e[BlockCraft] ${warn}`);
+  return await openSelectionMenu(player);
+}
+
+async function openManualCoordsModal(player) {
+  const state = getOrCreateState(player.id);
+  if (state.isLocked) {
+    player.sendMessage("§e[BlockCraft] §fUnlock selection before editing coordinates.");
+    return await openSelectionMenu(player);
+  }
+  const feet = getPlayerFeetPos(player);
+  const p1 = state.pos1 || feet;
+  const p2 = state.pos2 || { x: p1.x + 7, y: clampY(p1.y + 4), z: p1.z + 7 };
+  const form = new ModalFormData()
+    .title("Manual Start & End Coordinates")
+    .textField("Start X", `${p1.x}`, `${p1.x}`)
+    .textField("Start Y", `${p1.y}`, `${p1.y}`)
+    .textField("Start Z", `${p1.z}`, `${p1.z}`)
+    .textField("End X", `${p2.x}`, `${p2.x}`)
+    .textField("End Y", `${p2.y}`, `${p2.y}`)
+    .textField("End Z", `${p2.z}`, `${p2.z}`);
+
+  const res = await form.show(player);
+  if (res.canceled || !res.formValues) return await openSelectionMenu(player);
+  const nums = res.formValues.map((v) => parseInt(String(v).trim(), 10));
+  if (nums.some((n) => Number.isNaN(n))) {
+    player.sendMessage("§c[BlockCraft] Enter valid integer numbers for all X, Y, Z fields.");
+    return await openSelectionMenu(player);
+  }
+  const start = { x: nums[0], y: clampY(nums[1]), z: nums[2] };
+  const end = { x: nums[3], y: clampY(nums[4]), z: nums[5] };
+  applySelectionBoxOnly(player, state, "Manual Coordinates", start, end, "NONE");
+  return await openSelectionMenu(player);
+}
+
 async function openSelectionMenu(player) {
   const state = getOrCreateState(player.id);
   const m = measureSelection(state.pos1, state.pos2);
+  const warn = checkSingleChunkWarning(state.pos1, state.pos2, state.singleChunkMode);
   const info = m
     ? `Min (${m.minX},${m.minY},${m.minZ}) → Max (${m.maxX},${m.maxY},${m.maxZ})\n${m.width}W × ${m.length}L × ${m.height}H | Area ${m.area} | Vol ${m.volume} blocks | ${m.chunks} ch`
     : "Point A / Point B not both set yet.";
 
   const form = new ActionFormData()
     .title("3D Building Area Selection")
-    .body(`${info}\nStatus: ${state.showSelection ? "§aVisible" : "§7Hidden"} §8| ${state.isLocked ? "§cLocked" : "§aUnlocked"}`)
+    .body(
+      [
+        info,
+        `Status: ${state.showSelection ? "§aVisible" : "§7Hidden"} §8| ${state.isLocked ? "§cLocked" : "§aUnlocked"}`,
+        `§7Anchor: §f${ANCHOR_MODES[getAnchorIndex(state.anchorMode)].label} §8| §7Orient: §f${getOrientationObj(state.orientation).label}`,
+        warn ? `§e${warn}` : ""
+      ].filter(Boolean).join("\n")
+    )
     .button("Set Point A (Camera Raycast)")
     .button("Set Point B (Camera Raycast)")
     .button(state.showSelection ? "Hide Selection" : "Show Selection")
@@ -772,12 +875,13 @@ async function openSelectionMenu(player) {
     .button("Reset to Current 16×16 Chunk")
     .button("Clear Selection")
     .button("Undo")
-    .button("Redo");
+    .button("Redo")
+    .button("Anchor, Orientation & Single Chunk")
+    .button("Manual Start / End Coordinates (X,Y,Z)");
 
   const res = await form.show(player);
   if (res.canceled) return;
-  const loc = player.location;
-  const feet = { x: Math.floor(loc.x), y: Math.floor(loc.y), z: Math.floor(loc.z) };
+  const feet = getPlayerFeetPos(player);
 
   switch (res.selection) {
     case 0: {
@@ -810,6 +914,8 @@ async function openSelectionMenu(player) {
       state.pos2 = null;
       state.marked = false;
       state.showSelection = true;
+      state.applyTargetKind = "NONE";
+      state.applySourceName = "";
       player.sendMessage(`§a[BlockCraft] §fReselect started: Point A = §b(${t.pos.x}, ${t.pos.y}, ${t.pos.z})§f. Pick Point B next.`);
       break;
     }
@@ -824,6 +930,8 @@ async function openSelectionMenu(player) {
       state.pos2 = { x: cb.maxBlockX, y: Math.min(WORLD_MAX_Y, feet.y + 11), z: cb.maxBlockZ };
       state.marked = true;
       state.showSelection = true;
+      state.applyTargetKind = "NONE";
+      state.applySourceName = "";
       state.forceRenderOnce = true;
       player.sendMessage(`§a[BlockCraft] §fSelection reset to Chunk (${cb.chunkX}, ${cb.chunkZ}).`);
       break;
@@ -837,6 +945,8 @@ async function openSelectionMenu(player) {
       state.pos1 = null;
       state.pos2 = null;
       state.marked = false;
+      state.applyTargetKind = "NONE";
+      state.applySourceName = "";
       player.sendMessage("§a[BlockCraft] §fSelection cleared.");
       break;
     case 7:
@@ -865,27 +975,37 @@ async function openSelectionMenu(player) {
         player.sendMessage("§7[BlockCraft] Nothing to redo.");
       }
       break;
+    case 9:
+      await openPlacementOptionsModal(player);
+      break;
+    case 10:
+      await openManualCoordsModal(player);
+      break;
   }
 }
 
-function applySelectionBoxOnly(player, state, label, pos1, pos2) {
+function applySelectionBoxOnly(player, state, label, pos1, pos2, targetKind = "MY_POSITION") {
   if (state.isLocked) {
     player.sendMessage("§e[BlockCraft] §fUnlock selection before applying a building area.");
     return false;
   }
   pushUndo(state);
-  state.pos1 = { x: pos1.x, y: pos1.y, z: pos1.z };
-  state.pos2 = { x: pos2.x, y: pos2.y, z: pos2.z };
+  state.pos1 = { x: pos1.x, y: clampY(pos1.y), z: pos1.z };
+  state.pos2 = { x: pos2.x, y: clampY(pos2.y), z: pos2.z };
   state.marked = true;
   state.showSelection = true;
+  state.applyTargetKind = targetKind;
+  state.applySourceName = label;
   state.forceRenderOnce = true;
   const m = measureSelection(state.pos1, state.pos2);
-  const dimInfo = m ? ` §7(${m.width}×${m.length}×${m.height} • ${m.volume} blocks)` : "";
-  player.sendMessage(`§a[BlockCraft] §fApplied §e${label}§f${dimInfo}.`);
+  const dimInfo = m ? ` §7(${m.width}×${m.length}×${m.height} • ${m.volume} blks • ${m.chunks} ch)` : "";
+  player.sendMessage(`§a[BlockCraft] §fApplied §e${label}§f at §b(${state.pos1.x},${state.pos1.y},${state.pos1.z})§f${dimInfo}.`);
+  const warn = checkSingleChunkWarning(state.pos1, state.pos2, state.singleChunkMode);
+  if (warn) player.sendMessage(`§e[BlockCraft] ${warn}`);
   return true;
 }
 
-function saveAreaRecordOnly(name, presetType, templateLabel, pos1, pos2) {
+function saveAreaRecordOnly(name, presetType, templateLabel, pos1, pos2, anchorMode = "PLAYER_FEET", orientation = "NORTH_EAST", singleChunkMode = false) {
   const cleanName = (name || "").trim() || `Area_${Date.now() % 10000}`;
   const m = measureSelection(pos1, pos2);
   if (!m) return null;
@@ -899,10 +1019,13 @@ function saveAreaRecordOnly(name, presetType, templateLabel, pos1, pos2) {
     length: m.length,
     height: m.height,
     blockCount: m.volume,
+    anchorMode,
+    orientation,
+    singleChunkMode: Boolean(singleChunkMode),
     createdAtMs: Date.now(),
     source: "ingame",
-    pos1: { x: pos1.x, y: pos1.y, z: pos1.z },
-    pos2: { x: pos2.x, y: pos2.y, z: pos2.z }
+    pos1: { x: pos1.x, y: clampY(pos1.y), z: pos1.z },
+    pos2: { x: pos2.x, y: clampY(pos2.y), z: pos2.z }
   };
   const existing = loadWorldSavedAreasOnly().filter(
     (a) => a.name.toLowerCase() !== cleanName.toLowerCase()
@@ -924,7 +1047,16 @@ async function openSaveCurrentSelectionModal(player) {
   const res = await form.show(player);
   if (res.canceled || !res.formValues) return await openSavedAreasMenu(player);
   const entered = String(res.formValues[0] || "").trim() || `Area_${Date.now() % 10000}`;
-  const saved = saveAreaRecordOnly(entered, "CUSTOM", "Saved 3D Selection", state.pos1, state.pos2);
+  const saved = saveAreaRecordOnly(
+    entered,
+    "CUSTOM",
+    "Saved 3D Selection",
+    state.pos1,
+    state.pos2,
+    state.anchorMode,
+    state.orientation,
+    state.singleChunkMode
+  );
   if (saved) {
     player.sendMessage(`§a[BlockCraft] §fSaved §e${saved.name} §7(${saved.width}×${saved.length}×${saved.height} • ${saved.blockCount} blocks) §fwithout changing active selection.`);
   }
@@ -933,9 +1065,10 @@ async function openSaveCurrentSelectionModal(player) {
 
 async function openBuildingTemplatesMenu(player) {
   const entries = Object.entries(PRESETS);
+  const state = getOrCreateState(player.id);
   const form = new ActionFormData()
     .title("Building Templates (Houses & Farms)")
-    .body("Select a House or Farm template to Save Only or Apply at your current position.");
+    .body(`Select a House or Farm template.\nAnchor: ${ANCHOR_MODES[getAnchorIndex(state.anchorMode)].label}\nOrientation: ${getOrientationObj(state.orientation).label}`);
 
   entries.forEach(([, p]) => {
     const blks = p.w * p.l * p.h;
@@ -950,14 +1083,12 @@ async function openBuildingTemplatesMenu(player) {
   }
 
   const [key, template] = entries[res.selection];
-  const loc = player.location;
-  const origin = { x: Math.floor(loc.x), y: clampY(loc.y), z: Math.floor(loc.z) };
-  const p2 = {
-    x: origin.x + template.w - 1,
-    y: clampY(origin.y + template.h - 1),
-    z: origin.z + template.l - 1
-  };
+  const feet = getPlayerFeetPos(player);
+  const box = computeTargetBox(feet, template.w, template.l, template.h, state.anchorMode, state.orientation);
+  const origin = box.pos1;
+  const p2 = box.pos2;
   const blocks = template.w * template.l * template.h;
+  const warn = checkSingleChunkWarning(origin, p2, state.singleChunkMode);
 
   const actionForm = new ActionFormData()
     .title(template.label)
@@ -966,8 +1097,10 @@ async function openBuildingTemplatesMenu(player) {
         `§7Template: §f${template.label}`,
         `§7Size: §b${template.w}W × ${template.l}L × ${template.h}H`,
         `§7Block Count: §a${blocks} blocks`,
-        `§7Anchor (Your Position): §e(${origin.x}, ${origin.y}, ${origin.z})`
-      ].join("\n")
+        `§7Anchor (${ANCHOR_MODES[getAnchorIndex(state.anchorMode)].label}): §e(${origin.x}, ${origin.y}, ${origin.z})`,
+        `§7Orientation: §f${getOrientationObj(state.orientation).label}`,
+        warn ? `§e${warn}` : ""
+      ].filter(Boolean).join("\n")
     )
     .button("Save to Saved Areas (No Apply)")
     .button("Apply at My Position (No Save)")
@@ -976,34 +1109,44 @@ async function openBuildingTemplatesMenu(player) {
   const act = await actionForm.show(player);
   if (act.canceled || act.selection === undefined) return;
   if (act.selection === 0) {
-    saveAreaRecordOnly(template.label, key.toUpperCase(), template.label, origin, p2);
+    saveAreaRecordOnly(template.label, key.toUpperCase(), template.label, origin, p2, state.anchorMode, state.orientation, state.singleChunkMode);
     player.sendMessage(`§a[BlockCraft] §fSaved template §e${template.label} §7(${template.w}×${template.l}×${template.h})§f.`);
     return await openSavedAreasMenu(player);
   } else if (act.selection === 1) {
-    const state = getOrCreateState(player.id);
-    applySelectionBoxOnly(player, state, template.label, origin, p2);
+    applySelectionBoxOnly(player, state, template.label, origin, p2, "MY_POSITION");
     return;
   }
   return await openBuildingTemplatesMenu(player);
 }
 
 async function openSavedAreaDetailMenu(player, area) {
+  const state = getOrCreateState(player.id);
   const m = measureSelection(area.pos1, area.pos2);
   const width = m ? m.width : area.width;
   const length = m ? m.length : area.length;
   const height = m ? m.height : area.height;
   const blocks = m ? m.volume : area.blockCount;
   const srcLabel = area.source === "android" ? "Synced from BlockCraft Android" : "Saved In-Game";
+  const feet = getPlayerFeetPos(player);
+  const myTarget = computeTargetBox(
+    feet,
+    Math.max(1, width),
+    Math.max(1, length),
+    Math.max(1, height),
+    state.anchorMode,
+    area.orientation || state.orientation
+  );
 
   const form = new ActionFormData()
     .title(area.name)
     .body(
       [
         `§7Template: §f${area.templateLabel || "Custom Building Area"}`,
-        `§7Dimensions: §b${width}W × ${length}L × ${height}H`,
-        `§7Total Blocks: §a${blocks} blocks`,
+        `§7Dimensions: §b${width}W × ${length}L × ${height}H (${blocks} blks • ${m ? m.chunks : 1} ch)`,
         `§7Source: §e${srcLabel}`,
-        `§7Saved Box: §f(${area.pos1.x},${area.pos1.y},${area.pos1.z}) → (${area.pos2.x},${area.pos2.y},${area.pos2.z})`
+        `§7Saved Position: §f(${area.pos1.x},${area.pos1.y},${area.pos1.z}) → (${area.pos2.x},${area.pos2.y},${area.pos2.z})`,
+        `§7My Position Target: §a(${myTarget.pos1.x},${myTarget.pos1.y},${myTarget.pos1.z}) → (${myTarget.pos2.x},${myTarget.pos2.y},${myTarget.pos2.z})`,
+        `§7Saved Anchor/Orient: §f${area.anchorMode || "PLAYER_FEET"} / ${area.orientation || "NORTH_EAST"}`
       ].join("\n")
     )
     .button("Apply at Saved Coordinates")
@@ -1013,22 +1156,15 @@ async function openSavedAreaDetailMenu(player, area) {
 
   const res = await form.show(player);
   if (res.canceled || res.selection === undefined) return;
-  const state = getOrCreateState(player.id);
   switch (res.selection) {
     case 0:
-      applySelectionBoxOnly(player, state, area.name, area.pos1, area.pos2);
+      state.anchorMode = area.anchorMode || state.anchorMode;
+      state.orientation = area.orientation || state.orientation;
+      applySelectionBoxOnly(player, state, area.name, area.pos1, area.pos2, "SAVED_POSITION");
       return;
-    case 1: {
-      const loc = player.location;
-      const origin = { x: Math.floor(loc.x), y: clampY(loc.y), z: Math.floor(loc.z) };
-      const p2 = {
-        x: origin.x + Math.max(1, width) - 1,
-        y: clampY(origin.y + Math.max(1, height) - 1),
-        z: origin.z + Math.max(1, length) - 1
-      };
-      applySelectionBoxOnly(player, state, area.name, origin, p2);
+    case 1:
+      applySelectionBoxOnly(player, state, area.name, myTarget.pos1, myTarget.pos2, "MY_POSITION");
       return;
-    }
     case 2:
       deleteSavedAreaEntry(area);
       player.sendMessage(`§e[BlockCraft] §fDeleted saved area §e${area.name}§f.`);
@@ -1270,8 +1406,8 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
           if (!p) {
             player.sendMessage("§cPresets: small_starter_house, compact_modern_house, medium_modern_house, large_compact_house, zombie_farm, cow_farm, iron_farm, crop_farm, custom");
           } else {
-            const p2 = { x: pos.x + p.w - 1, y: Math.min(WORLD_MAX_Y, pos.y + p.h - 1), z: pos.z + p.l - 1 };
-            applySelectionBoxOnly(player, state, p.label, pos, p2);
+            const box = computeTargetBox(pos, p.w, p.l, p.h, state.anchorMode, state.orientation);
+            applySelectionBoxOnly(player, state, p.label, box.pos1, box.pos2, "MY_POSITION");
           }
           break;
         }
@@ -1280,7 +1416,7 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
             player.sendMessage("§cSet Point A and Point B first.");
             break;
           }
-          const saved = saveAreaRecordOnly(arg, "CUSTOM", "Saved 3D Selection", state.pos1, state.pos2);
+          const saved = saveAreaRecordOnly(arg, "CUSTOM", "Saved 3D Selection", state.pos1, state.pos2, state.anchorMode, state.orientation, state.singleChunkMode);
           if (saved) {
             player.sendMessage(`§a[BlockCraft] §fSaved area §e${saved.name} §7(${saved.width}×${saved.length}×${saved.height} • ${saved.blockCount} blocks)§f.`);
           }
@@ -1295,7 +1431,7 @@ if (world.beforeEvents && world.beforeEvents.chatSend) {
           if (!found) {
             player.sendMessage(`§cArea '${arg}' not found. Use !bc list.`);
           } else {
-            applySelectionBoxOnly(player, state, found.name, found.pos1, found.pos2);
+            applySelectionBoxOnly(player, state, found.name, found.pos1, found.pos2, "SAVED_POSITION");
           }
           break;
         }

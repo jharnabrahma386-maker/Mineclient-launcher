@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.model.AddonInstallState
 import com.example.domain.model.AddonStatusInfo
+import com.example.domain.model.AnchorMode
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.BlockPos
 import com.example.domain.model.BuildingPresetType
@@ -15,6 +16,7 @@ import com.example.domain.model.ControlLayoutPreset
 import com.example.domain.model.CrosshairStyle
 import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.PerformanceProfile
+import com.example.domain.model.PlacementOrientation
 import com.example.domain.model.SavedBuildingArea
 import com.example.domain.model.ThemeMode
 import com.example.domain.skin.SkinPresets
@@ -336,6 +338,9 @@ class SettingsRepository(private val context: Context) {
                     put("presetType", area.presetType.name)
                     put("x1", area.pos1.x); put("y1", area.pos1.y); put("z1", area.pos1.z)
                     put("x2", area.pos2.x); put("y2", area.pos2.y); put("z2", area.pos2.z)
+                    put("anchorMode", area.anchorMode.name)
+                    put("orientation", area.orientation.name)
+                    put("singleChunkMode", area.singleChunkMode)
                     put("colorHex", area.colorHex)
                     put("transparency", area.transparency.toDouble())
                     put("createdAtMs", area.createdAtMs)
@@ -356,6 +361,12 @@ class SettingsRepository(private val context: Context) {
                         "HOUSE" -> BuildingPresetType.COMPACT_MODERN_HOUSE
                         else -> runCatching { BuildingPresetType.valueOf(rawPreset) }.getOrDefault(BuildingPresetType.CUSTOM)
                     }
+                    val anchor = runCatching {
+                        AnchorMode.valueOf(o.optString("anchorMode"))
+                    }.getOrDefault(AnchorMode.PLAYER_FEET)
+                    val orient = runCatching {
+                        PlacementOrientation.valueOf(o.optString("orientation"))
+                    }.getOrDefault(PlacementOrientation.NORTH_EAST)
                     add(
                         SavedBuildingArea(
                             id = o.optString("id", "area_$i"),
@@ -363,6 +374,9 @@ class SettingsRepository(private val context: Context) {
                             presetType = preset,
                             pos1 = BlockPos(o.optInt("x1"), o.optInt("y1", 64), o.optInt("z1")),
                             pos2 = BlockPos(o.optInt("x2"), o.optInt("y2", 75), o.optInt("z2")),
+                            anchorMode = anchor,
+                            orientation = orient,
+                            singleChunkMode = o.optBoolean("singleChunkMode", false),
                             colorHex = o.optInt("colorHex", preset.defaultColorHex),
                             transparency = o.optDouble("transparency", 0.35).toFloat().coerceIn(0.1f, 0.9f),
                             createdAtMs = o.optLong("createdAtMs", 0L)

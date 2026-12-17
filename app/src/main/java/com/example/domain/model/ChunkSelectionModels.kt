@@ -209,12 +209,100 @@ enum class BuildingPresetType(
     }
 }
 
+enum class AnchorMode(val label: String, val shortLabel: String) {
+    PLAYER_FEET("Player Feet / Ground Anchor", "Player Feet"),
+    CHUNK_CORNER("Chunk Corner Anchor (Min X/Z)", "Chunk Corner")
+}
+
+enum class PlacementOrientation(
+    val label: String,
+    val shortLabel: String,
+    val signX: Int,
+    val signZ: Int
+) {
+    NORTH_EAST("+X, +Z (Default)", "+X/+Z", 1, 1),
+    NORTH_WEST("-X, +Z", "-X/+Z", -1, 1),
+    SOUTH_EAST("+X, -Z", "+X/-Z", 1, -1),
+    SOUTH_WEST("-X, -Z", "-X/-Z", -1, -1)
+}
+
+enum class ApplyTargetKind(val label: String) {
+    NONE("Manual / Custom Selection"),
+    MY_POSITION("Apply at My Position"),
+    SAVED_POSITION("Apply at Saved Position")
+}
+
+/**
+ * Single authoritative coordinate & chunk placement engine used across Preview, Inspector,
+ * HUD, Saved Building Areas, Apply at My Position, and Apply at Saved Position.
+ */
+object CoordinateEngine {
+    fun floorDivChunk(coord: Int): Int = Math.floorDiv(coord, BlockPos.CHUNK_SIZE)
+    fun floorModChunk(coord: Int): Int = Math.floorMod(coord, BlockPos.CHUNK_SIZE)
+    fun chunkMinBlock(chunkCoord: Int): Int = chunkCoord * BlockPos.CHUNK_SIZE
+    fun chunkMaxBlock(chunkCoord: Int): Int = chunkMinBlock(chunkCoord) + BlockPos.CHUNK_SIZE - 1
+
+    fun clampGroundY(y: Int): Int = y.coerceIn(BlockPos.WORLD_MIN_Y, BlockPos.WORLD_MAX_Y)
+
+    fun computeTargetBox(
+        origin: BlockPos,
+        widthX: Int,
+        lengthZ: Int,
+        heightY: Int,
+        anchorMode: AnchorMode,
+        orientation: PlacementOrientation
+    ): Pair<BlockPos, BlockPos> {
+        val cleanW = widthX.coerceAtLeast(1)
+        val cleanL = lengthZ.coerceAtLeast(1)
+        val cleanH = heightY.coerceAtLeast(1)
+        val baseY = clampGroundY(origin.y)
+        val baseX = when (anchorMode) {
+            AnchorMode.PLAYER_FEET -> origin.x
+            AnchorMode.CHUNK_CORNER -> chunkMinBlock(floorDivChunk(origin.x))
+        }
+        val baseZ = when (anchorMode) {
+            AnchorMode.PLAYER_FEET -> origin.z
+            AnchorMode.CHUNK_CORNER -> chunkMinBlock(floorDivChunk(origin.z))
+        }
+        val endX = baseX + orientation.signX * (cleanW - 1)
+        val endZ = baseZ + orientation.signZ * (cleanL - 1)
+        val endY = (baseY + (cleanH - 1)).coerceAtMost(BlockPos.WORLD_MAX_Y)
+        return BlockPos(baseX, baseY, baseZ) to BlockPos(endX, endY, endZ)
+    }
+
+    fun computeApplyAtMyPosition(
+        playerFeetPos: BlockPos,
+        widthX: Int,
+        lengthZ: Int,
+        heightY: Int,
+        anchorMode: AnchorMode,
+        orientation: PlacementOrientation
+    ): Pair<BlockPos, BlockPos> =
+        computeTargetBox(playerFeetPos, widthX, lengthZ, heightY, anchorMode, orientation)
+
+    fun computeApplyAtSavedPosition(area: SavedBuildingArea): Pair<BlockPos, BlockPos> =
+        BlockPos(area.pos1.x, clampGroundY(area.pos1.y), area.pos1.z) to
+            BlockPos(area.pos2.x, clampGroundY(area.pos2.y), area.pos2.z)
+
+    fun singleChunkWarning(pos1: BlockPos, pos2: BlockPos, singleChunkMode: Boolean): String? {
+        if (!singleChunkMode) return null
+        val m = AreaMeasurement.fromCorners(pos1, pos2)
+        if (m.chunksCovered <= 1 && m.widthX <= BlockPos.CHUNK_SIZE && m.lengthZ <= BlockPos.CHUNK_SIZE) {
+            return null
+        }
+        return "Single Chunk Mode Warning: ${m.widthX}×${m.lengthZ}×${m.heightY} spans ${m.chunksCovered} Chunks (${m.minChunkX},${m.minChunkZ} → ${m.maxChunkX},${m.maxChunkZ}) and cannot fit inside one 16×16 Chunk."
+    }
+}
+
 data class SavedBuildingArea(
     val id: String,
     val name: String,
     val presetType: BuildingPresetType = BuildingPresetType.CUSTOM,
     val pos1: BlockPos,
     val pos2: BlockPos,
+    val anchorMode: AnchorMode = AnchorMode.PLAYER_FEET,
+    val orientation: PlacementOrientation = PlacementOrientation.NORTH_EAST,
+    val singleChunkMode: Boolean = false,
     val colorHex: Int = 0xFF29B6F6.toInt(),
     val transparency: Float = 0.35f,
     val createdAtMs: Long = System.currentTimeMillis()
@@ -237,6 +325,11 @@ data class BlockSelectionState(
     val isMarked: Boolean = false,
     val isVisible: Boolean = true,
     val isLocked: Boolean = false,
+    val anchorMode: AnchorMode = AnchorMode.PLAYER_FEET,
+    val orientation: PlacementOrientation = PlacementOrientation.NORTH_EAST,
+    val singleChunkMode: Boolean = false,
+    val activeApplyTargetKind: ApplyTargetKind = ApplyTargetKind.NONE,
+    val activeApplySourceName: String = "",
     val selectionColorHex: Int = 0xFF00E5FF.toInt(),
     val selectionTransparency: Float = 0.35f,
     val undoStack: List<SelectionSnapshot> = emptyList(),
@@ -246,6 +339,9 @@ data class BlockSelectionState(
     val measurement: AreaMeasurement?
         get() = if (pos1 != null && pos2 != null) AreaMeasurement.fromCorners(pos1, pos2) else null
 
+    val singleChunkWarning: String?
+        get() = if (pos1 != null && pos2 != null) CoordinateEngine.singleChunkWarning(pos1, pos2, singleChunkMode) else null
+
     private fun pushUndo(): List<SelectionSnapshot> {
         val snap = SelectionSnapshot(pos1, pos2, isAreaSelected, isMarked)
         return (undoStack + snap).takeLast(30)
@@ -253,9 +349,12 @@ data class BlockSelectionState(
 
     fun selectPosition1(pos: BlockPos = playerPos): BlockSelectionState {
         if (isLocked) return this
+        val clamped = pos.copy(y = CoordinateEngine.clampGroundY(pos.y))
         return copy(
-            pos1 = pos,
+            pos1 = clamped,
             isAreaSelected = pos2 != null,
+            activeApplyTargetKind = ApplyTargetKind.NONE,
+            activeApplySourceName = "",
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
@@ -263,9 +362,29 @@ data class BlockSelectionState(
 
     fun selectPosition2(pos: BlockPos = playerPos): BlockSelectionState {
         if (isLocked) return this
+        val clamped = pos.copy(y = CoordinateEngine.clampGroundY(pos.y))
         return copy(
-            pos2 = pos,
+            pos2 = clamped,
             isAreaSelected = pos1 != null,
+            activeApplyTargetKind = ApplyTargetKind.NONE,
+            activeApplySourceName = "",
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
+
+    fun setManualCoordinates(start: BlockPos, end: BlockPos): BlockSelectionState {
+        if (isLocked) return this
+        val safeStart = start.copy(y = CoordinateEngine.clampGroundY(start.y))
+        val safeEnd = end.copy(y = CoordinateEngine.clampGroundY(end.y))
+        return copy(
+            pos1 = safeStart,
+            pos2 = safeEnd,
+            isAreaSelected = true,
+            isMarked = true,
+            isVisible = true,
+            activeApplyTargetKind = ApplyTargetKind.NONE,
+            activeApplySourceName = "Manual Coordinates",
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
@@ -300,6 +419,8 @@ data class BlockSelectionState(
             isAreaSelected = false,
             isMarked = false,
             isVisible = true,
+            activeApplyTargetKind = ApplyTargetKind.NONE,
+            activeApplySourceName = "",
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
@@ -312,6 +433,8 @@ data class BlockSelectionState(
             pos2 = null,
             isAreaSelected = false,
             isMarked = false,
+            activeApplyTargetKind = ApplyTargetKind.NONE,
+            activeApplySourceName = "",
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
@@ -325,6 +448,8 @@ data class BlockSelectionState(
             isAreaSelected = true,
             isMarked = false,
             isVisible = true,
+            activeApplyTargetKind = ApplyTargetKind.NONE,
+            activeApplySourceName = "",
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
@@ -360,35 +485,89 @@ data class BlockSelectionState(
         preset: BuildingPresetType,
         widthX: Int = preset.defaultWidthX,
         lengthZ: Int = preset.defaultLengthZ,
-        heightY: Int = preset.defaultHeightY
+        heightY: Int = preset.defaultHeightY,
+        targetAnchor: AnchorMode = anchorMode,
+        targetOrientation: PlacementOrientation = orientation
     ): BlockSelectionState {
         if (isLocked) return this
-        val origin = playerPos
-        val p2 = BlockPos(
-            x = origin.x + (widthX.coerceAtLeast(1) - 1),
-            y = (origin.y + (heightY.coerceAtLeast(1) - 1)).coerceAtMost(BlockPos.WORLD_MAX_Y),
-            z = origin.z + (lengthZ.coerceAtLeast(1) - 1)
+        val (start, end) = CoordinateEngine.computeApplyAtMyPosition(
+            playerFeetPos = playerPos,
+            widthX = widthX,
+            lengthZ = lengthZ,
+            heightY = heightY,
+            anchorMode = targetAnchor,
+            orientation = targetOrientation
         )
         return copy(
-            pos1 = origin,
-            pos2 = p2,
+            pos1 = start,
+            pos2 = end,
             isAreaSelected = true,
             isMarked = true,
             isVisible = true,
+            anchorMode = targetAnchor,
+            orientation = targetOrientation,
+            activeApplyTargetKind = ApplyTargetKind.MY_POSITION,
+            activeApplySourceName = preset.label,
             selectionColorHex = preset.defaultColorHex,
             undoStack = pushUndo(),
             redoStack = emptyList()
         )
     }
 
+    /**
+     * Apply at Saved Position: preserves exact saved Starting/Ending coordinates, Y, dimensions,
+     * orientation, and anchor settings without replacing them with the player's current position.
+     */
     fun applySavedArea(area: SavedBuildingArea): BlockSelectionState {
         if (isLocked) return this
+        val (start, end) = CoordinateEngine.computeApplyAtSavedPosition(area)
         return copy(
-            pos1 = area.pos1,
-            pos2 = area.pos2,
+            pos1 = start,
+            pos2 = end,
             isAreaSelected = true,
             isMarked = true,
             isVisible = true,
+            anchorMode = area.anchorMode,
+            orientation = area.orientation,
+            singleChunkMode = area.singleChunkMode,
+            activeApplyTargetKind = ApplyTargetKind.SAVED_POSITION,
+            activeApplySourceName = area.name,
+            selectionColorHex = area.colorHex,
+            selectionTransparency = area.transparency,
+            undoStack = pushUndo(),
+            redoStack = emptyList()
+        )
+    }
+
+    /**
+     * Apply at My Position for a Saved Building Area: recalculates fresh placement from player's
+     * current feet/ground Y + anchor/orientation while preserving the saved template record unchanged.
+     */
+    fun applySavedAreaAtMyPosition(
+        area: SavedBuildingArea,
+        overrideAnchor: AnchorMode = anchorMode,
+        overrideOrientation: PlacementOrientation = orientation
+    ): BlockSelectionState {
+        if (isLocked) return this
+        val m = area.measure()
+        val (start, end) = CoordinateEngine.computeApplyAtMyPosition(
+            playerFeetPos = playerPos,
+            widthX = m.widthX,
+            lengthZ = m.lengthZ,
+            heightY = m.heightY,
+            anchorMode = overrideAnchor,
+            orientation = overrideOrientation
+        )
+        return copy(
+            pos1 = start,
+            pos2 = end,
+            isAreaSelected = true,
+            isMarked = true,
+            isVisible = true,
+            anchorMode = overrideAnchor,
+            orientation = overrideOrientation,
+            activeApplyTargetKind = ApplyTargetKind.MY_POSITION,
+            activeApplySourceName = area.name,
             selectionColorHex = area.colorHex,
             selectionTransparency = area.transparency,
             undoStack = pushUndo(),
@@ -405,24 +584,34 @@ data class BlockSelectionState(
         widthX: Int = preset.defaultWidthX,
         lengthZ: Int = preset.defaultLengthZ,
         heightY: Int = preset.defaultHeightY,
-        id: String = "area_${System.currentTimeMillis()}"
+        id: String = "area_${System.currentTimeMillis()}",
+        targetAnchor: AnchorMode = anchorMode,
+        targetOrientation: PlacementOrientation = orientation,
+        targetSingleChunkMode: Boolean = singleChunkMode,
+        explicitStart: BlockPos? = null
     ): BlockSelectionState {
-        val origin = playerPos
+        val origin = explicitStart ?: playerPos
         val cleanW = widthX.coerceAtLeast(1)
         val cleanL = lengthZ.coerceAtLeast(1)
         val cleanH = heightY.coerceAtLeast(1)
-        val p2 = BlockPos(
-            x = origin.x + (cleanW - 1),
-            y = (origin.y + (cleanH - 1)).coerceAtMost(BlockPos.WORLD_MAX_Y),
-            z = origin.z + (cleanL - 1)
+        val (start, end) = CoordinateEngine.computeTargetBox(
+            origin = origin,
+            widthX = cleanW,
+            lengthZ = cleanL,
+            heightY = cleanH,
+            anchorMode = targetAnchor,
+            orientation = targetOrientation
         )
         val cleanName = name.trim().ifEmpty { "${preset.label} (${cleanW}×${cleanL}×${cleanH})" }
         val newArea = SavedBuildingArea(
             id = id,
             name = cleanName,
             presetType = preset,
-            pos1 = origin,
-            pos2 = p2,
+            pos1 = start,
+            pos2 = end,
+            anchorMode = targetAnchor,
+            orientation = targetOrientation,
+            singleChunkMode = targetSingleChunkMode,
             colorHex = preset.defaultColorHex,
             transparency = selectionTransparency
         )
@@ -433,10 +622,11 @@ data class BlockSelectionState(
     fun formatCoordinatesSummary(): String {
         val m = measurement ?: return "Player: ${playerPos.formatted()} | Chunk (${playerPos.chunkX}, ${playerPos.chunkZ}) | Region (${playerPos.regionX}, ${playerPos.regionZ})"
         return buildString {
-            appendLine("Pos 1: ${pos1?.formatted()} | Pos 2: ${pos2?.formatted()}")
+            appendLine("Pos 1 (Start): ${pos1?.formatted()} | Pos 2 (End): ${pos2?.formatted()}")
             appendLine("Min: ${m.minCorner.formatted()} | Max: ${m.maxCorner.formatted()}")
             appendLine("Size: ${m.widthX}W × ${m.lengthZ}L × ${m.heightY}H")
             appendLine("Area: ${m.horizontalArea} sq blocks | Volume: ${m.volume} blocks")
+            appendLine("Anchor: ${anchorMode.label} | Orientation: ${orientation.label}")
             appendLine(m.chunkSpanLabel())
             append(m.regionSpanLabel())
         }

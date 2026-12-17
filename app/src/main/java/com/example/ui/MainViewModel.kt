@@ -21,6 +21,7 @@ import com.example.data.SystemTelemetryManager
 import com.example.data.UserSettings
 import com.example.domain.model.AddonInstallState
 import com.example.domain.model.AddonStatusInfo
+import com.example.domain.model.AnchorMode
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.BlockPos
 import com.example.domain.model.BlockSelectionState
@@ -35,6 +36,7 @@ import com.example.domain.model.SavedBuildingArea
 import com.example.domain.model.MinecraftVersionInfo
 import com.example.domain.model.OverlayHudConfig
 import com.example.domain.model.PerformanceProfile
+import com.example.domain.model.PlacementOrientation
 import com.example.domain.model.SavedSkin
 import com.example.domain.model.SkinCategory
 import com.example.domain.model.SkinLayer
@@ -511,6 +513,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mutateSelection { it.copy(selectionTransparency = transparency.coerceIn(0.1f, 0.85f)) }
     }
 
+    fun setAnchorMode(mode: AnchorMode) {
+        mutateSelection { it.copy(anchorMode = mode) }
+        emitMessage("Anchor Mode: ${mode.label}")
+    }
+
+    fun setPlacementOrientation(orientation: PlacementOrientation) {
+        mutateSelection { it.copy(orientation = orientation) }
+        emitMessage("Orientation: ${orientation.label}")
+    }
+
+    fun setSingleChunkMode(enabled: Boolean) {
+        mutateSelection { it.copy(singleChunkMode = enabled) }
+        val warning = _selectionState.value.singleChunkWarning
+        if (warning != null) {
+            emitMessage(warning)
+        } else {
+            emitMessage("Single Chunk Mode ${if (enabled) "enabled" else "disabled"}.")
+        }
+    }
+
+    fun setManualSelectionCoordinates(start: BlockPos, end: BlockPos) {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to edit coordinates.")
+            return
+        }
+        mutateSelection { it.setManualCoordinates(start, end) }
+        val m = _selectionState.value.measurement
+        val warning = _selectionState.value.singleChunkWarning
+        if (warning != null) {
+            emitMessage(warning)
+        } else if (m != null) {
+            emitMessage("Updated selection: ${m.widthX}×${m.lengthZ}×${m.heightY} (${m.totalSelectedBlocks} blks • ${m.chunksCovered} ch)")
+        }
+    }
+
     fun applyBuildingPreset(
         preset: BuildingPresetType,
         widthX: Int = preset.defaultWidthX,
@@ -523,7 +560,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         mutateSelection { it.applyPreset(preset, widthX, lengthZ, heightY) }
         val blocks = widthX.coerceAtLeast(1).toLong() * lengthZ.coerceAtLeast(1).toLong() * heightY.coerceAtLeast(1).toLong()
-        emitMessage("Applied ${preset.label} (${widthX}×${lengthZ}×${heightY} • $blocks blocks)")
+        val warning = _selectionState.value.singleChunkWarning
+        if (warning != null) {
+            emitMessage(warning)
+        } else {
+            val st = _selectionState.value
+            emitMessage("Applied ${preset.label} at My Position (${st.pos1?.formatted()} • ${widthX}×${lengthZ}×${heightY} • $blocks blocks)")
+        }
     }
 
     /**
@@ -571,6 +614,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             presetType = presetType,
             pos1 = p1,
             pos2 = p2,
+            anchorMode = st.anchorMode,
+            orientation = st.orientation,
+            singleChunkMode = st.singleChunkMode,
             colorHex = st.selectionColorHex,
             transparency = st.selectionTransparency
         )
@@ -581,8 +627,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Applies an existing saved building area onto the active 3D selection & HUD ONLY.
-     * Never creates duplicate saved records.
+     * Apply at Saved Position: preserves exact saved coordinates, Y, dimensions, orientation & anchor.
      */
     fun loadSavedArea(area: SavedBuildingArea) {
         if (_selectionState.value.isLocked) {
@@ -591,7 +636,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         mutateSelection { it.applySavedArea(area) }
         val m = area.measure()
-        emitMessage("Applied saved area '${area.name}' (${m.widthX}×${m.lengthZ}×${m.heightY} • ${m.totalSelectedBlocks} blks)")
+        val warning = _selectionState.value.singleChunkWarning
+        if (warning != null) {
+            emitMessage(warning)
+        } else {
+            emitMessage("Applied '${area.name}' at Saved Position ${area.pos1.formatted()} (${m.widthX}×${m.lengthZ}×${m.heightY} • ${m.chunksCovered} ch)")
+        }
+    }
+
+    /**
+     * Apply at My Position: recalculates placement at current player feet/ground Y + anchor + orientation.
+     */
+    fun applySavedAreaAtMyPosition(area: SavedBuildingArea) {
+        if (_selectionState.value.isLocked) {
+            emitMessage("Selection is locked. Unlock it first to apply a saved area.")
+            return
+        }
+        mutateSelection { it.applySavedAreaAtMyPosition(area) }
+        val st = _selectionState.value
+        val m = st.measurement
+        val warning = st.singleChunkWarning
+        if (warning != null) {
+            emitMessage(warning)
+        } else if (m != null) {
+            emitMessage("Applied '${area.name}' at My Position ${st.pos1?.formatted()} (${m.widthX}×${m.lengthZ}×${m.heightY} • ${m.chunksCovered} ch)")
+        }
     }
 
     fun deleteSavedArea(areaId: String) {

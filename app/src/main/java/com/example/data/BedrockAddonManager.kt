@@ -91,6 +91,7 @@ class BedrockAddonManager(private val context: Context) {
                 // Resource Pack
                 writeAssetEntry(zip, "$ASSET_ROOT/resource_pack/manifest.json", "resource_pack/manifest.json")
                 writeAssetEntry(zip, "$ASSET_ROOT/resource_pack/texts/en_US.lang", "resource_pack/texts/en_US.lang")
+                writeAssetEntry(zip, "$ASSET_ROOT/resource_pack/textures/particle/block_unit_frame.png", "resource_pack/textures/particle/block_unit_frame.png")
                 writeAssetEntry(zip, "$ASSET_ROOT/resource_pack/particles/chunk_border.particle.json", "resource_pack/particles/chunk_border.particle.json")
                 writeAssetEntry(zip, "$ASSET_ROOT/resource_pack/particles/region_border.particle.json", "resource_pack/particles/region_border.particle.json")
                 writeAssetEntry(zip, "$ASSET_ROOT/resource_pack/particles/block_grid.particle.json", "resource_pack/particles/block_grid.particle.json")
@@ -224,6 +225,7 @@ class BedrockAddonManager(private val context: Context) {
                     "resource_pack/manifest.json",
                     "resource_pack/texts/en_US.lang",
                     "resource_pack/pack_icon.png",
+                    "resource_pack/textures/particle/block_unit_frame.png",
                     "resource_pack/particles/chunk_border.particle.json",
                     "resource_pack/particles/region_border.particle.json",
                     "resource_pack/particles/block_grid.particle.json",
@@ -305,6 +307,9 @@ class BedrockAddonManager(private val context: Context) {
                     put("height", m.heightY)
                     put("blockCount", m.totalSelectedBlocks)
                     put("colorHex", area.colorHex)
+                    put("anchorMode", area.anchorMode.name)
+                    put("orientation", area.orientation.name)
+                    put("singleChunkMode", area.singleChunkMode)
                     put("createdAtMs", area.createdAtMs)
                     put("pos1", JSONObject().apply { put("x", area.pos1.x); put("y", area.pos1.y); put("z", area.pos1.z) })
                     put("pos2", JSONObject().apply { put("x", area.pos2.x); put("y", area.pos2.y); put("z", area.pos2.z) })

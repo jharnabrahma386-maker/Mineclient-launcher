@@ -9,15 +9,19 @@ import com.example.data.MinecraftIntegrationManager
 import com.example.data.MinecraftSyncManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
+import com.example.domain.model.AnchorMode
+import com.example.domain.model.ApplyTargetKind
 import com.example.domain.model.AreaMeasurement
 import com.example.domain.model.BlockPos
 import com.example.domain.model.BlockSelectionState
 import com.example.domain.model.BuildingPresetType
 import com.example.domain.model.ControlElementLayout
 import com.example.domain.model.ControlLayoutPreset
+import com.example.domain.model.CoordinateEngine
 import com.example.domain.model.CrosshairStyle
 import com.example.domain.model.MinecraftVersionTrack
 import com.example.domain.model.OverlayHudConfig
+import com.example.domain.model.PlacementOrientation
 import com.example.domain.model.SavedBuildingArea
 import com.example.domain.model.SavedSkin
 import com.example.domain.model.SkinCategory
@@ -533,15 +537,17 @@ class ExampleRobolectricTest {
             assertTrue(mainJs.contains("Performance Mode (Throttle)"))
             assertTrue(mainJs.contains("Set Point A (Camera Raycast)"))
             assertTrue(mainJs.contains("Set Point B (Camera Raycast)"))
-            assertTrue(mainJs.contains("spawnLineX"))
-            assertTrue(mainJs.contains("spawnLineZ"))
-            assertTrue(mainJs.contains("spawnColumnY"))
-            assertTrue(mainJs.contains("0.2"))
+            assertTrue(mainJs.contains("spawnUnitLineX"))
+            assertTrue(mainJs.contains("spawnUnitLineZ"))
+            assertTrue(mainJs.contains("spawnUnitColumnY"))
+            assertTrue(mainJs.contains("bx + 0.5"))
 
             val chunkParticle = zip.getInputStream(zip.getEntry("resource_pack/particles/chunk_border.particle.json")).bufferedReader().readText()
             val selParticle = zip.getInputStream(zip.getEntry("resource_pack/particles/selection_box.particle.json")).bufferedReader().readText()
-            assertTrue(chunkParticle.contains("[0.22, 0.22]"))
-            assertTrue(selParticle.contains("[0.24, 0.24]"))
+            assertTrue(chunkParticle.contains("[0.5, 0.5]"))
+            assertTrue(selParticle.contains("[0.5, 0.5]"))
+            assertTrue(chunkParticle.contains("block_unit_frame"))
+            assertTrue(selParticle.contains("block_unit_frame"))
 
             assertTrue(configJs.contains("showChunkEdgeX"))
             assertTrue(configJs.contains("showChunkEdgeZ"))
@@ -718,6 +724,136 @@ class ExampleRobolectricTest {
             assertTrue(mainJs.contains("Apply at My Position"))
             assertTrue(mainJs.contains("return await openMainMenu(player)"))
             assertFalse(mainJs.uppercase().contains("BACK TO ANDROID APP"))
+        }
+    }
+
+    @Test
+    fun testD_applyAtMyPositionSavedPositionNegativeChunksAndManualCoordsWorkAccurately() {
+        // Negative chunk floor division boundary checks: -1 & -16 => chunk -1 (-16..-1); -17 => chunk -2 (-32..-17)
+        assertEquals(-1, CoordinateEngine.floorDivChunk(-1))
+        assertEquals(-1, CoordinateEngine.floorDivChunk(-16))
+        assertEquals(-16, CoordinateEngine.chunkMinBlock(-1))
+        assertEquals(-1, CoordinateEngine.chunkMaxBlock(-1))
+        assertEquals(-2, CoordinateEngine.floorDivChunk(-17))
+        assertEquals(-32, CoordinateEngine.chunkMinBlock(-2))
+        assertEquals(-17, CoordinateEngine.chunkMaxBlock(-2))
+
+        // Case 1 & 2: 8x8x5 & 12x12x8 at player feet ground level vs Chunk Corner Anchor on negative coords
+        val negPlayer = BlockPos(-1, 68, -17)
+        val feetState = BlockSelectionState(
+            playerPos = negPlayer,
+            anchorMode = AnchorMode.PLAYER_FEET,
+            orientation = PlacementOrientation.NORTH_EAST
+        ).applyPreset(BuildingPresetType.SMALL_STARTER_HOUSE) // 8x8x5
+        assertEquals(ApplyTargetKind.MY_POSITION, feetState.activeApplyTargetKind)
+        assertEquals(BlockPos(-1, 68, -17), feetState.pos1)
+        assertEquals(BlockPos(6, 72, -10), feetState.pos2)
+        assertEquals(8, feetState.measurement?.widthX)
+        assertEquals(8, feetState.measurement?.lengthZ)
+        assertEquals(5, feetState.measurement?.heightY)
+        assertEquals(320L, feetState.measurement?.volume)
+
+        // Chunk Corner Anchor aligns base X/Z to min block of chunk(-1, -2) => (-16, 68, -32) while keeping ground Y = 68
+        val cornerState = feetState.copy(anchorMode = AnchorMode.CHUNK_CORNER)
+            .applyPreset(BuildingPresetType.MEDIUM_MODERN_HOUSE) // 12x12x8
+        assertEquals(BlockPos(-16, 68, -32), cornerState.pos1)
+        assertEquals(BlockPos(-5, 75, -21), cornerState.pos2)
+        assertEquals(1, cornerState.measurement?.chunksCovered)
+        assertEquals(1152L, cornerState.measurement?.volume)
+
+        // Orientation check: SOUTH_WEST (-X, -Z) extends backward accurately
+        val oriented = feetState.copy(anchorMode = AnchorMode.PLAYER_FEET, orientation = PlacementOrientation.SOUTH_WEST)
+            .applyPreset(BuildingPresetType.SMALL_STARTER_HOUSE)
+        assertEquals(BlockPos(-1, 68, -17), oriented.pos1)
+        assertEquals(BlockPos(-8, 72, -24), oriented.pos2)
+        assertEquals(8, oriented.measurement?.widthX)
+        assertEquals(8, oriented.measurement?.lengthZ)
+
+        // Case 3: 18x18x9 spans multiple chunks; NEVER crops/shrinks even when Single Chunk Mode is enabled
+        val multiChunk = BlockSelectionState(
+            playerPos = BlockPos(0, 64, 0),
+            singleChunkMode = true
+        ).applyPreset(BuildingPresetType.CUSTOM, widthX = 18, lengthZ = 18, heightY = 9)
+        assertEquals(18, multiChunk.measurement?.widthX)
+        assertEquals(18, multiChunk.measurement?.lengthZ)
+        assertEquals(9, multiChunk.measurement?.heightY)
+        assertEquals(2916L, multiChunk.measurement?.volume)
+        assertEquals(4, multiChunk.measurement?.chunksCovered)
+        assertTrue(multiChunk.singleChunkWarning?.contains("4 Chunks") == true)
+
+        // Case 7 & 8: Apply at Saved Position vs Apply at My Position
+        val savedArea = SavedBuildingArea(
+            id = "saved_house_1",
+            name = "Hilltop Cottage",
+            presetType = BuildingPresetType.SMALL_STARTER_HOUSE,
+            pos1 = BlockPos(240, 72, -110),
+            pos2 = BlockPos(247, 76, -103),
+            anchorMode = AnchorMode.PLAYER_FEET,
+            orientation = PlacementOrientation.NORTH_EAST
+        )
+        val movedPlayer = multiChunk.copy(playerPos = BlockPos(900, 65, 900))
+        val appliedAtSaved = movedPlayer.applySavedArea(savedArea)
+        assertEquals(ApplyTargetKind.SAVED_POSITION, appliedAtSaved.activeApplyTargetKind)
+        assertEquals(BlockPos(240, 72, -110), appliedAtSaved.pos1)
+        assertEquals(BlockPos(247, 76, -103), appliedAtSaved.pos2)
+
+        val appliedAtMine = appliedAtSaved.applySavedAreaAtMyPosition(savedArea, AnchorMode.PLAYER_FEET, PlacementOrientation.NORTH_EAST)
+        assertEquals(ApplyTargetKind.MY_POSITION, appliedAtMine.activeApplyTargetKind)
+        assertEquals(BlockPos(900, 65, 900), appliedAtMine.pos1)
+        assertEquals(BlockPos(907, 69, 907), appliedAtMine.pos2)
+
+        // Case 16: Manual Start/End coordinates update dimensions, block count & chunks accurately
+        val manual = appliedAtMine.setManualCoordinates(BlockPos(-16, 60, -16), BlockPos(1, 68, 1))
+        assertEquals(18, manual.measurement?.widthX)
+        assertEquals(18, manual.measurement?.lengthZ)
+        assertEquals(9, manual.measurement?.heightY)
+        assertEquals(2916L, manual.measurement?.volume)
+        assertEquals(4, manual.measurement?.chunksCovered)
+    }
+
+    @Test
+    fun testE_mcAddonContainsBlockUnitTextureAndPlacementControls() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = BedrockAddonManager(context)
+        val outDir = File(context.filesDir, "test_1x1_lattice").apply { deleteRecursively(); mkdirs() }
+        val area = SavedBuildingArea(
+            id = "modern_1",
+            name = "Modern Home",
+            presetType = BuildingPresetType.MEDIUM_MODERN_HOUSE,
+            pos1 = BlockPos(-16, 64, -16),
+            pos2 = BlockPos(-5, 71, -5),
+            anchorMode = AnchorMode.CHUNK_CORNER,
+            orientation = PlacementOrientation.NORTH_EAST,
+            singleChunkMode = false
+        )
+        val file = manager.buildMcAddonFile(
+            overlayConfig = OverlayHudConfig(showChunkBorders = true),
+            selectionColorHex = 0xFF00E5FF.toInt(),
+            selectionTransparency = 0.35f,
+            savedAreas = listOf(area),
+            outputDir = outDir
+        ).getOrThrow()
+
+        val report = manager.validateAddonArchive(file)
+        assertTrue("Expected valid archive with 1x1x1 texture: ${report.summary}", report.isValid)
+
+        ZipFile(file).use { zip ->
+            val texEntry = zip.getEntry("resource_pack/textures/particle/block_unit_frame.png")
+            assertTrue(texEntry != null)
+            val texBmp = BitmapFactory.decodeStream(zip.getInputStream(texEntry))
+            assertTrue(texBmp != null && texBmp.width == 16 && texBmp.height == 16)
+            texBmp?.recycle()
+
+            val configJs = zip.getInputStream(zip.getEntry("behavior_pack/scripts/config.js")).bufferedReader().readText()
+            assertTrue(configJs.contains("\"anchorMode\":\"CHUNK_CORNER\""))
+            assertTrue(configJs.contains("\"orientation\":\"NORTH_EAST\""))
+
+            val mainJs = zip.getInputStream(zip.getEntry("behavior_pack/scripts/main.js")).bufferedReader().readText()
+            assertTrue(mainJs.contains("computeTargetBox"))
+            assertTrue(mainJs.contains("getPlayerFeetPos"))
+            assertTrue(mainJs.contains("checkSingleChunkWarning"))
+            assertTrue(mainJs.contains("Anchor, Orientation & Single Chunk"))
+            assertTrue(mainJs.contains("Manual Start / End Coordinates (X,Y,Z)"))
         }
     }
 }

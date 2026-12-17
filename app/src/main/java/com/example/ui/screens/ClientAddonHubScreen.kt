@@ -58,6 +58,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,30 +74,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AddonValidationReport
 import com.example.domain.model.AddonInstallState
 import com.example.domain.model.AddonStatusInfo
+import com.example.domain.model.AnchorMode
+import com.example.domain.model.ApplyTargetKind
 import com.example.domain.model.BlockPos
 import com.example.domain.model.BlockSelectionState
 import com.example.domain.model.BuildingPresetType
+import com.example.domain.model.CoordinateEngine
 import com.example.domain.model.OverlayHudConfig
+import com.example.domain.model.PlacementOrientation
 import com.example.domain.model.SavedBuildingArea
+import com.example.ui.components.WorldChunkPreviewCard
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldGlow
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.RoseAccent
 import com.example.ui.theme.VioletAccent
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private enum class AddonHubSubTab(val label: String) {
@@ -140,6 +144,11 @@ fun ClientAddonHubScreen(
     onSaveArea: (String, BuildingPresetType) -> Unit,
     onSavePresetArea: (String, BuildingPresetType, Int, Int, Int) -> Unit,
     onLoadArea: (SavedBuildingArea) -> Unit,
+    onApplySavedAtMyPosition: (SavedBuildingArea) -> Unit,
+    onSetAnchorMode: (AnchorMode) -> Unit,
+    onSetOrientation: (PlacementOrientation) -> Unit,
+    onSetSingleChunkMode: (Boolean) -> Unit,
+    onSetManualCoords: (BlockPos, BlockPos) -> Unit,
     onDeleteArea: (String) -> Unit,
     onShowCopiedToast: (String) -> Unit,
     onOpenOverlayTab: () -> Unit
@@ -202,113 +211,16 @@ fun ClientAddonHubScreen(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // LEFT PANE: Interactive Full-World Chunk & Region Visualizer (always visible for live feedback!)
-            Card(
+            // LEFT PANE: Interactive Mobile World / Chunk Preview (pan, pinch zoom, surrounding chunks, 1x1 block grid)
+            WorldChunkPreviewCard(
+                overlayConfig = overlayConfig,
+                selection = selection,
+                onStepPlayer = onStepPlayer,
+                onTapBlock = { bx, bz -> onSetPlayerPos(bx, selection.playerPos.y, bz) },
                 modifier = Modifier
                     .weight(0.44f)
-                    .fillMaxHeight(),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.55f)),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A121C))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val p = selection.playerPos
-                    if (overlayConfig.showCoordinatesHud) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "XYZ: ${p.x}, ${p.y}, ${p.z}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldGlow,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Ch (${p.chunkX},${p.chunkZ}) • Loc (${p.localX},${p.localZ})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CyanAccent
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Reg 64×64: (${p.regionX}, ${p.regionZ}) • Local Ch (${p.regionLocalChunkX},${p.regionLocalChunkZ})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GoldAccent
-                            )
-                            Text(
-                                text = "Y: ${overlayConfig.chunkYMin}..${overlayConfig.chunkYMax}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(overlayConfig.chunkEdgeYColorHex)
-                            )
-                        }
-                    }
-
-                    // Interactive 64×64 (4×4 Chunk) Top-Down Full-World Grid Canvas
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ChunkRegionMapCanvas(
-                            overlayConfig = overlayConfig,
-                            selection = selection,
-                            onTapBlock = { bx, bz -> onSetPlayerPos(bx, p.y, bz) },
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
-                        )
-                    }
-
-                    // Quick Player Position Step Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Move:", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            MiniStepBtn("-16X") { onStepPlayer(-16, 0, 0) }
-                            MiniStepBtn("+16X") { onStepPlayer(16, 0, 0) }
-                            MiniStepBtn("-16Z") { onStepPlayer(0, 0, -16) }
-                            MiniStepBtn("+16Z") { onStepPlayer(0, 0, 16) }
-                            MiniStepBtn("-Y") { onStepPlayer(0, -4, 0) }
-                            MiniStepBtn("+Y") { onStepPlayer(0, 4, 0) }
-                        }
-                    }
-
-                    // Active measurement footer
-                    val m = selection.measurement
-                    if (overlayConfig.showBlockCountHud && m != null && selection.isVisible) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF132234)
-                        ) {
-                            Text(
-                                text = "Sel: ${m.widthX}W × ${m.lengthZ}L × ${m.heightY}H • Area ${m.horizontalArea} • Vol ${m.totalSelectedBlocks} blks • ${m.chunksCovered} ch",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
+                    .fillMaxHeight()
+            )
 
             // RIGHT PANE: Active Sub-Tab Controls
             Column(
@@ -369,19 +281,26 @@ fun ClientAddonHubScreen(
                             },
                             onReset = onResetSelection,
                             onUpdateColor = onUpdateSelectionColor,
-                            onUpdateTransparency = onUpdateSelectionTransparency
+                            onUpdateTransparency = onUpdateSelectionTransparency,
+                            onSetAnchorMode = onSetAnchorMode,
+                            onSetOrientation = onSetOrientation,
+                            onSetSingleChunkMode = onSetSingleChunkMode,
+                            onSetManualCoords = onSetManualCoords
                         )
                     }
 
                     AddonHubSubTab.AREAS -> {
                         BuildingAreasPane(
-                            savedAreas = selection.savedAreas,
-                            isSelectionLocked = selection.isLocked,
+                            selection = selection,
                             addonNeedsResync = addonNeedsResync,
                             isAddonExporting = isAddonExporting,
+                            onSetAnchorMode = onSetAnchorMode,
+                            onSetOrientation = onSetOrientation,
+                            onSetSingleChunkMode = onSetSingleChunkMode,
                             onApplyPreset = onApplyPreset,
                             onSavePresetArea = onSavePresetArea,
                             onLoadArea = onLoadArea,
+                            onApplySavedAtMyPosition = onApplySavedAtMyPosition,
                             onDeleteArea = onDeleteArea,
                             onSyncAddonToMinecraft = onInstallImportAddon,
                             onCopyArea = { area ->
@@ -491,145 +410,7 @@ fun ClientAddonHubScreen(
     }
 }
 
-@Composable
-private fun MiniStepBtn(label: String, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = Color(0xFF1A2A3E),
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
-}
-
-@Composable
-private fun ChunkRegionMapCanvas(
-    overlayConfig: OverlayHudConfig,
-    selection: BlockSelectionState,
-    onTapBlock: (Int, Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val player = selection.playerPos
-    val regionMinX = player.regionMinX
-    val regionMinZ = player.regionMinZ
-
-    Canvas(
-        modifier = modifier
-            .background(Color(0xFF070E17))
-            .pointerInput(regionMinX, regionMinZ) {
-                detectTapGestures { offset ->
-                    val bx = regionMinX + floor((offset.x / size.width.coerceAtLeast(1)) * 64f).toInt().coerceIn(0, 63)
-                    val bz = regionMinZ + floor((offset.y / size.height.coerceAtLeast(1)) * 64f).toInt().coerceIn(0, 63)
-                    onTapBlock(bx, bz)
-                }
-            }
-    ) {
-        val blockPx = size.width / 64f
-        val chunkPx = blockPx * 16f
-        val activeChLeft = player.regionLocalChunkX * chunkPx
-        val activeChTop = player.regionLocalChunkZ * chunkPx
-
-        // Active chunk soft tint
-        drawRect(
-            color = Color(overlayConfig.chunkBorderColorHex).copy(alpha = 0.09f),
-            topLeft = Offset(activeChLeft, activeChTop),
-            size = Size(chunkPx, chunkPx)
-        )
-
-        // 1x1 individual block grid inside active 16x16 chunk
-        if (overlayConfig.showBlockGrid1x1) {
-            val gridColor = Color(overlayConfig.blockGridColorHex).copy(alpha = 0.45f)
-            for (i in 1 until 16) {
-                val x = activeChLeft + i * blockPx
-                val y = activeChTop + i * blockPx
-                drawLine(gridColor, Offset(x, activeChTop), Offset(x, activeChTop + chunkPx), 1f)
-                drawLine(gridColor, Offset(activeChLeft, y), Offset(activeChLeft + chunkPx, y), 1f)
-            }
-        }
-
-        // True 16x16 Chunk Borders across the 4x4 chunk area with per-axis X / Z / Y colors
-        val chunkStroke = overlayConfig.borderThicknessDp.coerceIn(1f, 5f)
-        if (overlayConfig.showChunkBorders) {
-            val xColor = Color(overlayConfig.chunkBorderColorHex) // Default: Neon Green (#00E676)
-            val zColor = Color(overlayConfig.chunkEdgeZColorHex)  // Default: Bright Red (#FF1744)
-            val yColor = Color(overlayConfig.chunkEdgeYColorHex)  // Default: Yellow (#FFEA00)
-            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
-            for (c in 0..4) {
-                val p = c * chunkPx
-                if (overlayConfig.showChunkEdgeZ) {
-                    drawLine(zColor.copy(alpha = 0.55f), Offset(p, 0f), Offset(p, size.height), chunkStroke, pathEffect = dash)
-                }
-                if (overlayConfig.showChunkEdgeX) {
-                    drawLine(xColor.copy(alpha = 0.55f), Offset(0f, p), Offset(size.width, p), chunkStroke, pathEffect = dash)
-                }
-            }
-            // Active chunk solid per-axis borders
-            val activeStroke = chunkStroke * 1.45f
-            if (overlayConfig.showChunkEdgeX) {
-                drawLine(xColor, Offset(activeChLeft, activeChTop), Offset(activeChLeft + chunkPx, activeChTop), activeStroke)
-                drawLine(xColor, Offset(activeChLeft, activeChTop + chunkPx), Offset(activeChLeft + chunkPx, activeChTop + chunkPx), activeStroke)
-            }
-            if (overlayConfig.showChunkEdgeZ) {
-                drawLine(zColor, Offset(activeChLeft, activeChTop), Offset(activeChLeft, activeChTop + chunkPx), activeStroke)
-                drawLine(zColor, Offset(activeChLeft + chunkPx, activeChTop), Offset(activeChLeft + chunkPx, activeChTop + chunkPx), activeStroke)
-            }
-            // Vertical Y corner columns (Y min..max)
-            if (overlayConfig.showChunkHeightY) {
-                val r = 4.0f
-                drawCircle(yColor, r, Offset(activeChLeft, activeChTop))
-                drawCircle(yColor, r, Offset(activeChLeft + chunkPx, activeChTop))
-                drawCircle(yColor, r, Offset(activeChLeft, activeChTop + chunkPx))
-                drawCircle(yColor, r, Offset(activeChLeft + chunkPx, activeChTop + chunkPx))
-            }
-        }
-
-        // Optional 64x64 (4x4 Chunk) Region macro border
-        if (overlayConfig.showRegionGrid64) {
-            drawRect(
-                color = Color(overlayConfig.regionBorderColorHex),
-                topLeft = Offset(1f, 1f),
-                size = Size(size.width - 2f, size.height - 2f),
-                style = Stroke(chunkStroke * 2.1f)
-            )
-        }
-
-        // 3D Block Selection overlay (clipped to visible 64x64 region)
-        val m = selection.measurement
-        if (selection.isVisible && m != null) {
-            val sx0 = ((m.minCorner.x - regionMinX) * blockPx).coerceIn(0f, size.width)
-            val sz0 = ((m.minCorner.z - regionMinZ) * blockPx).coerceIn(0f, size.height)
-            val sx1 = (((m.maxCorner.x + 1) - regionMinX) * blockPx).coerceIn(0f, size.width)
-            val sz1 = (((m.maxCorner.z + 1) - regionMinZ) * blockPx).coerceIn(0f, size.height)
-            if (sx1 > sx0 && sz1 > sz0) {
-                val selColor = Color(selection.selectionColorHex)
-                drawRect(
-                    color = selColor.copy(alpha = (1f - selection.selectionTransparency).coerceIn(0.15f, 0.7f)),
-                    topLeft = Offset(sx0, sz0),
-                    size = Size(sx1 - sx0, sz1 - sz0)
-                )
-                drawRect(
-                    color = selColor,
-                    topLeft = Offset(sx0, sz0),
-                    size = Size(sx1 - sx0, sz1 - sz0),
-                    style = Stroke(if (selection.isMarked) 2.6f else 1.6f)
-                )
-            }
-        }
-
-        // Player dot
-        val px = (player.x - regionMinX + 0.5f) * blockPx
-        val pz = (player.z - regionMinZ + 0.5f) * blockPx
-        drawCircle(Color.White, radius = 5f, center = Offset(px, pz))
-        drawCircle(EmeraldPrimary, radius = 3f, center = Offset(px, pz))
-    }
-}
+// Left preview canvas moved to modular WorldChunkPreviewCard.kt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -948,8 +729,20 @@ private fun BlockSelectionPane(
     onCopyCoords: () -> Unit,
     onReset: () -> Unit,
     onUpdateColor: (Int) -> Unit,
-    onUpdateTransparency: (Float) -> Unit
+    onUpdateTransparency: (Float) -> Unit,
+    onSetAnchorMode: (AnchorMode) -> Unit,
+    onSetOrientation: (PlacementOrientation) -> Unit,
+    onSetSingleChunkMode: (Boolean) -> Unit,
+    onSetManualCoords: (BlockPos, BlockPos) -> Unit
 ) {
+    var sX by remember(selection.pos1) { mutableStateOf((selection.pos1?.x ?: selection.playerPos.x).toString()) }
+    var sY by remember(selection.pos1) { mutableStateOf((selection.pos1?.y ?: selection.playerPos.y).toString()) }
+    var sZ by remember(selection.pos1) { mutableStateOf((selection.pos1?.z ?: selection.playerPos.z).toString()) }
+    var eX by remember(selection.pos2) { mutableStateOf((selection.pos2?.x ?: (selection.playerPos.x + 7)).toString()) }
+    var eY by remember(selection.pos2) { mutableStateOf((selection.pos2?.y ?: (selection.playerPos.y + 4)).toString()) }
+    var eZ by remember(selection.pos2) { mutableStateOf((selection.pos2?.z ?: (selection.playerPos.z + 7)).toString()) }
+    var coordInputError by remember { mutableStateOf<String?>(null) }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1040,6 +833,126 @@ private fun BlockSelectionPane(
                 }
             }
 
+            // Placement Anchor, Orientation & Single Chunk Mode
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Placement Anchor & Orientation", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = EmeraldGlow)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AnchorMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = selection.anchorMode == mode,
+                                onClick = { onSetAnchorMode(mode) },
+                                label = { Text(mode.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("chip_anchor_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PlacementOrientation.entries.forEach { orient ->
+                            FilterChip(
+                                selected = selection.orientation == orient,
+                                onClick = { onSetOrientation(orient) },
+                                label = { Text(orient.shortLabel, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("chip_orient_${orient.name.lowercase()}")
+                            )
+                        }
+                    }
+                    SimpleSwitchRow(
+                        label = "Single Chunk Mode (Warn on Multi-Chunk)",
+                        subtitle = "Warns clearly if selected area exceeds 16×16 without cropping or shrinking",
+                        checked = selection.singleChunkMode,
+                        tag = "single_chunk_mode_toggle",
+                        onCheckedChange = onSetSingleChunkMode
+                    )
+                    selection.singleChunkWarning?.let { warn ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = RoseAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, RoseAccent.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = warn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = RoseAccent,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Manual Starting & Ending Coordinates Editor (X, Y, Z)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Manual Starting & Ending Coordinates (X, Y, Z)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = GoldAccent)
+                    Text("Start (Position 1)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = sX, onValueChange = { sX = it }, label = { Text("Start X") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("manual_start_x")
+                        )
+                        OutlinedTextField(
+                            value = sY, onValueChange = { sY = it }, label = { Text("Start Y") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("manual_start_y")
+                        )
+                        OutlinedTextField(
+                            value = sZ, onValueChange = { sZ = it }, label = { Text("Start Z") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("manual_start_z")
+                        )
+                    }
+                    Text("End (Position 2)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = eX, onValueChange = { eX = it }, label = { Text("End X") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("manual_end_x")
+                        )
+                        OutlinedTextField(
+                            value = eY, onValueChange = { eY = it }, label = { Text("End Y") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("manual_end_y")
+                        )
+                        OutlinedTextField(
+                            value = eZ, onValueChange = { eZ = it }, label = { Text("End Z") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f).testTag("manual_end_z")
+                        )
+                    }
+                    coordInputError?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = RoseAccent)
+                    }
+                    Button(
+                        onClick = {
+                            val sx = sX.trim().toIntOrNull()
+                            val sy = sY.trim().toIntOrNull()
+                            val sz = sZ.trim().toIntOrNull()
+                            val ex = eX.trim().toIntOrNull()
+                            val ey = eY.trim().toIntOrNull()
+                            val ez = eZ.trim().toIntOrNull()
+                            if (sx == null || sy == null || sz == null || ex == null || ey == null || ez == null) {
+                                coordInputError = "Enter valid integer numbers (positive or negative) for all 6 X/Y/Z fields."
+                            } else {
+                                coordInputError = null
+                                onSetManualCoords(BlockPos(sx, sy, sz), BlockPos(ex, ey, ez))
+                            }
+                        },
+                        enabled = !selection.isLocked,
+                        modifier = Modifier.fillMaxWidth().testTag("btn_apply_manual_coords")
+                    ) {
+                        Text("Apply Manual Coordinates", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
             // Full Inclusive Measurement Panel
             val m = selection.measurement
             Surface(
@@ -1048,12 +961,20 @@ private fun BlockSelectionPane(
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("Building Area Measurement (Inclusive)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold, color = CyanAccent)
+                    Text("Player Feet Pos: ${selection.playerPos.formatted()} | Chunk (${selection.playerPos.chunkX}, ${selection.playerPos.chunkZ})", style = MaterialTheme.typography.labelSmall)
+                    val targetDesc = when (selection.activeApplyTargetKind) {
+                        ApplyTargetKind.MY_POSITION -> "Apply at My Position (${selection.activeApplySourceName})"
+                        ApplyTargetKind.SAVED_POSITION -> "Apply at Saved Position (${selection.activeApplySourceName})"
+                        ApplyTargetKind.NONE -> selection.activeApplySourceName.ifBlank { "Manual / Raycast Selection" }
+                    }
+                    Text("Apply Target: $targetDesc", style = MaterialTheme.typography.labelSmall, color = GoldAccent)
                     if (m == null) {
-                        Text("Tap 'Select Position 1' and 'Select Position 2' (or tap the map) to measure.", style = MaterialTheme.typography.labelSmall)
+                        Text("Tap 'Select Position 1' and 'Select Position 2' (or enter manual X/Y/Z).", style = MaterialTheme.typography.labelSmall)
                     } else {
                         Text("Width (X): ${m.widthX}  •  Length (Z): ${m.lengthZ}  •  Height (Y): ${m.heightY}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         Text("Horizontal Area: ${m.horizontalArea} sq blocks  •  Volume: ${m.volume} cubic blocks", style = MaterialTheme.typography.labelSmall)
                         Text("Total Selected Blocks: ${m.totalSelectedBlocks}", style = MaterialTheme.typography.labelSmall, color = EmeraldGlow, fontWeight = FontWeight.Bold)
+                        Text("Start: ${selection.pos1?.formatted()}  →  End: ${selection.pos2?.formatted()}", style = MaterialTheme.typography.labelSmall)
                         Text("Min Corner: ${m.minCorner.formatted()}  →  Max Corner: ${m.maxCorner.formatted()}", style = MaterialTheme.typography.labelSmall)
                         Text(m.chunkSpanLabel(), style = MaterialTheme.typography.labelSmall, color = GoldAccent)
                         Text(m.regionSpanLabel(), style = MaterialTheme.typography.labelSmall, color = GoldAccent)
@@ -1072,19 +993,25 @@ private fun BlockSelectionPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BuildingAreasPane(
-    savedAreas: List<SavedBuildingArea>,
-    isSelectionLocked: Boolean,
+    selection: BlockSelectionState,
     addonNeedsResync: Boolean,
     isAddonExporting: Boolean,
+    onSetAnchorMode: (AnchorMode) -> Unit,
+    onSetOrientation: (PlacementOrientation) -> Unit,
+    onSetSingleChunkMode: (Boolean) -> Unit,
     onApplyPreset: (BuildingPresetType, Int, Int, Int) -> Unit,
     onSavePresetArea: (String, BuildingPresetType, Int, Int, Int) -> Unit,
     onLoadArea: (SavedBuildingArea) -> Unit,
+    onApplySavedAtMyPosition: (SavedBuildingArea) -> Unit,
     onDeleteArea: (String) -> Unit,
     onSyncAddonToMinecraft: () -> Unit,
     onCopyArea: (SavedBuildingArea) -> Unit
 ) {
+    val savedAreas = selection.savedAreas
+    val isSelectionLocked = selection.isLocked
     var selectedPreset by remember { mutableStateOf(BuildingPresetType.SMALL_STARTER_HOUSE) }
     var editW by remember(selectedPreset) { mutableIntStateOf(selectedPreset.defaultWidthX) }
     var editL by remember(selectedPreset) { mutableIntStateOf(selectedPreset.defaultLengthZ) }
@@ -1092,6 +1019,14 @@ private fun BuildingAreasPane(
     var customSaveName by remember(selectedPreset) { mutableStateOf(selectedPreset.label) }
 
     val activeBlocks = editW.toLong() * editL.toLong() * editH.toLong()
+    val previewBox = CoordinateEngine.computeApplyAtMyPosition(
+        playerFeetPos = selection.playerPos,
+        widthX = editW,
+        lengthZ = editL,
+        heightY = editH,
+        anchorMode = selection.anchorMode,
+        orientation = selection.orientation
+    )
 
     // 1. Selected Template Preview & Optional Custom W/L/H Panel (Select != Save != Apply)
     Card(
@@ -1159,11 +1094,45 @@ private fun BuildingAreasPane(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
+                        "My Pos Target: ${previewBox.first.formatted()} → ${previewBox.second.formatted()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanAccent
+                    )
+                    Text(
                         selectedPreset.notes,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AnchorMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = selection.anchorMode == mode,
+                        onClick = { onSetAnchorMode(mode) },
+                        label = { Text(mode.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                PlacementOrientation.entries.forEach { orient ->
+                    FilterChip(
+                        selected = selection.orientation == orient,
+                        onClick = { onSetOrientation(orient) },
+                        label = { Text(orient.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            SimpleSwitchRow(
+                label = "Single Chunk Mode",
+                subtitle = "Warn if multi-chunk (preserves full 18×18+ dimensions)",
+                checked = selection.singleChunkMode,
+                tag = "areas_single_chunk_toggle",
+                onCheckedChange = onSetSingleChunkMode
+            )
+
+            CoordinateEngine.singleChunkWarning(previewBox.first, previewBox.second, selection.singleChunkMode)?.let { warn ->
+                Text(warn, style = MaterialTheme.typography.labelSmall, color = RoseAccent)
             }
 
             OutlinedTextField(
@@ -1198,7 +1167,7 @@ private fun BuildingAreasPane(
                 ) {
                     Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Apply to 3D Box", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    Text("Apply at My Position", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1254,7 +1223,7 @@ private fun BuildingAreasPane(
         }
     }
 
-    // 4. Saved Building Areas + Honest Android -> Minecraft .mcaddon Sync Banner
+    // 4. Saved Building Areas + Dual Apply (My Position vs Saved Position) + Honest Android -> Minecraft Sync Banner
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1311,38 +1280,58 @@ private fun BuildingAreasPane(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                Text(area.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    "${m.widthX}×${m.lengthZ}×${m.heightY} (${m.totalSelectedBlocks} blks) • ${m.chunksCovered} ch • ${area.presetType.label}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    "${area.pos1.formatted()} → ${area.pos2.formatted()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = CyanAccent
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { onLoadArea(area) },
-                                enabled = !isSelectionLocked,
-                                modifier = Modifier.testTag("btn_apply_saved_area_${area.id}")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Apply", style = MaterialTheme.typography.labelSmall)
+                                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                    Text(area.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${m.widthX}×${m.lengthZ}×${m.heightY} (${m.totalSelectedBlocks} blks) • ${m.chunksCovered} ch • ${area.anchorMode.shortLabel} • ${area.orientation.shortLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Saved Pos: ${area.pos1.formatted()} → ${area.pos2.formatted()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyanAccent
+                                    )
+                                }
+                                Row {
+                                    IconButton(onClick = { onCopyArea(area) }) {
+                                        Icon(Icons.Filled.ContentCopy, contentDescription = "Copy area coordinates", modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { onDeleteArea(area.id) }) {
+                                        Icon(Icons.Filled.Delete, contentDescription = "Delete saved area", tint = RoseAccent, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
-                            IconButton(onClick = { onCopyArea(area) }) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy area coordinates", modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(onClick = { onDeleteArea(area.id) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete saved area", tint = RoseAccent, modifier = Modifier.size(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onLoadArea(area) },
+                                    enabled = !isSelectionLocked,
+                                    modifier = Modifier.weight(1f).testTag("btn_apply_saved_area_${area.id}")
+                                ) {
+                                    Text("Apply at Saved Pos", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { onApplySavedAtMyPosition(area) },
+                                    enabled = !isSelectionLocked,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color(0xFF041A0B)),
+                                    modifier = Modifier.weight(1f).testTag("btn_apply_my_pos_${area.id}")
+                                ) {
+                                    Text("Apply at My Pos", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
                             }
                         }
                     }

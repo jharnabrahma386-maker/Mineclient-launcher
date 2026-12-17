@@ -538,6 +538,11 @@ class MainActivity : ComponentActivity() {
                                         onSaveArea = vm::saveCurrentSelectedArea,
                                         onSavePresetArea = vm::savePresetBuildingArea,
                                         onLoadArea = vm::loadSavedArea,
+                                        onApplySavedAtMyPosition = vm::applySavedAreaAtMyPosition,
+                                        onSetAnchorMode = vm::setAnchorMode,
+                                        onSetOrientation = vm::setPlacementOrientation,
+                                        onSetSingleChunkMode = vm::setSingleChunkMode,
+                                        onSetManualCoords = vm::setManualSelectionCoordinates,
                                         onDeleteArea = vm::deleteSavedArea,
                                         onShowCopiedToast = { msg ->
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
