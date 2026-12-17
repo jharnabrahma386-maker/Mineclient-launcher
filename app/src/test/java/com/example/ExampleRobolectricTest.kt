@@ -3,12 +3,21 @@ package com.example
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.BedrockAddonManager
 import com.example.data.MinecraftIntegrationManager
 import com.example.data.MinecraftSyncManager
 import com.example.data.SettingsRepository
 import com.example.data.SkinRepository
+import com.example.domain.model.AddonStatusInfo
 import com.example.domain.model.AnchorMode
 import com.example.domain.model.ApplyTargetKind
 import com.example.domain.model.AreaMeasurement
@@ -27,6 +36,7 @@ import com.example.domain.model.SavedSkin
 import com.example.domain.model.SkinCategory
 import com.example.domain.model.SkinModelType
 import com.example.domain.model.SkinSource
+import com.example.domain.model.ThemeMode
 import com.example.domain.skin.BodyStructure
 import com.example.domain.skin.CharacterBuildConfig
 import com.example.domain.skin.CharacterCustomizationEngine
@@ -35,11 +45,15 @@ import com.example.domain.skin.HairStyle
 import com.example.domain.skin.SkinPixelUtils
 import com.example.domain.skin.SkinPresets
 import com.example.domain.skin.UnlimitedSkinGenerator
+import com.example.ui.components.WorldChunkPreviewCard
+import com.example.ui.screens.ClientAddonHubScreen
+import com.example.ui.theme.BlockCraftTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -50,6 +64,9 @@ import java.util.zip.ZipFile
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
 
     @Test
     fun appNameMatchesBlockCraftClient() {
@@ -855,5 +872,221 @@ class ExampleRobolectricTest {
             assertTrue(mainJs.contains("Anchor, Orientation & Single Chunk"))
             assertTrue(mainJs.contains("Manual Start / End Coordinates (X,Y,Z)"))
         }
+    }
+
+    @Test
+    fun worldChunkPreviewCard_handlesZeroBoundsSafely() {
+        val extremeOverlay = OverlayHudConfig(
+            showChunkBorders = true,
+            showChunkEdgeX = true,
+            showChunkEdgeZ = true,
+            showChunkHeightY = true,
+            showRegionGrid64 = true,
+            showBlockGrid1x1 = true,
+            showCoordinatesHud = true,
+            borderThicknessDp = Float.NaN
+        )
+        val extremeSelection = BlockSelectionState(
+            playerPos = BlockPos(-30_000_000, -64, 30_000_000),
+            pos1 = BlockPos(-30_000_000, -64, 29_999_990),
+            pos2 = BlockPos(-29_999_985, -56, 30_000_000),
+            isVisible = true,
+            isMarked = true,
+            selectionTransparency = Float.POSITIVE_INFINITY
+        )
+
+        composeTestRule.setContent {
+            BlockCraftTheme(themeMode = ThemeMode.DARK) {
+                Box(modifier = Modifier.size(0.dp)) {
+                    WorldChunkPreviewCard(
+                        overlayConfig = extremeOverlay,
+                        selection = extremeSelection,
+                        onStepPlayer = { _, _, _ -> },
+                        onTapBlock = { _, _ -> }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun worldChunkPreviewCard_handlesCompactLandscapeExtremeAndZoomedGridSafely() {
+        val extremeOverlay = OverlayHudConfig(
+            showChunkBorders = true,
+            showChunkEdgeX = true,
+            showChunkEdgeZ = true,
+            showChunkHeightY = true,
+            showRegionGrid64 = true,
+            showBlockGrid1x1 = true,
+            showCoordinatesHud = true,
+            borderThicknessDp = Float.NaN
+        )
+        val extremeSelection = BlockSelectionState(
+            playerPos = BlockPos(-30_000_000, -64, 30_000_000),
+            pos1 = BlockPos(-30_000_000, -64, 29_999_990),
+            pos2 = BlockPos(-29_999_985, -56, 30_000_000),
+            isVisible = true,
+            isMarked = true,
+            selectionTransparency = Float.POSITIVE_INFINITY
+        )
+
+        composeTestRule.setContent {
+            BlockCraftTheme(themeMode = ThemeMode.DARK) {
+                Box(modifier = Modifier.size(width = 240.dp, height = 180.dp)) {
+                    WorldChunkPreviewCard(
+                        overlayConfig = extremeOverlay,
+                        selection = extremeSelection,
+                        onStepPlayer = { _, _, _ -> },
+                        onTapBlock = { _, _ -> }
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("preview_zoom_in_button").performClick()
+        composeTestRule.onNodeWithTag("preview_zoom_in_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("world_chunk_preview_canvas").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun clientAddonHubScreen_rendersCompactLandscapeAndSwitchesTabs() {
+        val overlay = OverlayHudConfig(
+            showChunkBorders = true,
+            showRegionGrid64 = true,
+            showBlockGrid1x1 = true,
+            showChunkHeightY = true
+        )
+        val selection = BlockSelectionState(
+            playerPos = BlockPos(0, 64, 0)
+        ).applyPreset(BuildingPresetType.SMALL_STARTER_HOUSE)
+
+        composeTestRule.setContent {
+            BlockCraftTheme(themeMode = ThemeMode.DARK) {
+                Box(modifier = Modifier.size(width = 640.dp, height = 360.dp)) {
+                    ClientAddonHubScreen(
+                        overlayConfig = overlay,
+                        selection = selection,
+                        addonStatus = AddonStatusInfo(),
+                        addonValidation = null,
+                        isAddonExporting = false,
+                        onUpdateOverlayConfig = {},
+                        onInstallImportAddon = {},
+                        onSaveAddonManual = {},
+                        onCheckAddonStatus = {},
+                        onConfirmAddonInstalled = {},
+                        onStepPlayer = { _, _, _ -> },
+                        onSetPlayerPos = { _, _, _ -> },
+                        onSelectPos1 = {},
+                        onSelectPos2 = {},
+                        onSelect3DArea = {},
+                        onMarkArea = {},
+                        onToggleLock = {},
+                        onReselect = {},
+                        onClearSelection = {},
+                        onUndoSelection = {},
+                        onRedoSelection = {},
+                        onShowSelection = {},
+                        onHideSelection = {},
+                        onResetSelection = {},
+                        onUpdateSelectionColor = {},
+                        onUpdateSelectionTransparency = {},
+                        onApplyPreset = { _, _, _, _ -> },
+                        onSaveArea = { _, _ -> },
+                        onSavePresetArea = { _, _, _, _, _ -> },
+                        onLoadArea = {},
+                        onApplySavedAtMyPosition = {},
+                        onSetAnchorMode = {},
+                        onSetOrientation = {},
+                        onSetSingleChunkMode = {},
+                        onSetManualCoords = { _, _ -> },
+                        onDeleteArea = {},
+                        onShowCopiedToast = {},
+                        onOpenOverlayTab = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("world_chunk_preview_canvas").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("install_import_addon_button").assertExists()
+
+        composeTestRule.onNodeWithTag("addon_subtab_chunks").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("addon_subtab_selection").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("addon_subtab_areas").performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun clientAddonHubScreen_rendersCompactPortraitAndSwitchesTabs() {
+        val overlay = OverlayHudConfig(
+            showChunkBorders = true,
+            showRegionGrid64 = true,
+            showBlockGrid1x1 = true,
+            showChunkHeightY = true
+        )
+        val selection = BlockSelectionState(
+            playerPos = BlockPos(0, 64, 0)
+        ).applyPreset(BuildingPresetType.SMALL_STARTER_HOUSE)
+
+        composeTestRule.setContent {
+            BlockCraftTheme(themeMode = ThemeMode.DARK) {
+                Box(modifier = Modifier.size(width = 360.dp, height = 640.dp)) {
+                    ClientAddonHubScreen(
+                        overlayConfig = overlay,
+                        selection = selection,
+                        addonStatus = AddonStatusInfo(),
+                        addonValidation = null,
+                        isAddonExporting = false,
+                        onUpdateOverlayConfig = {},
+                        onInstallImportAddon = {},
+                        onSaveAddonManual = {},
+                        onCheckAddonStatus = {},
+                        onConfirmAddonInstalled = {},
+                        onStepPlayer = { _, _, _ -> },
+                        onSetPlayerPos = { _, _, _ -> },
+                        onSelectPos1 = {},
+                        onSelectPos2 = {},
+                        onSelect3DArea = {},
+                        onMarkArea = {},
+                        onToggleLock = {},
+                        onReselect = {},
+                        onClearSelection = {},
+                        onUndoSelection = {},
+                        onRedoSelection = {},
+                        onShowSelection = {},
+                        onHideSelection = {},
+                        onResetSelection = {},
+                        onUpdateSelectionColor = {},
+                        onUpdateSelectionTransparency = {},
+                        onApplyPreset = { _, _, _, _ -> },
+                        onSaveArea = { _, _ -> },
+                        onSavePresetArea = { _, _, _, _, _ -> },
+                        onLoadArea = {},
+                        onApplySavedAtMyPosition = {},
+                        onSetAnchorMode = {},
+                        onSetOrientation = {},
+                        onSetSingleChunkMode = {},
+                        onSetManualCoords = { _, _ -> },
+                        onDeleteArea = {},
+                        onShowCopiedToast = {},
+                        onOpenOverlayTab = {}
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("world_chunk_preview_canvas").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("addon_subtab_chunks").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("addon_subtab_selection").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("addon_subtab_areas").performClick()
+        composeTestRule.waitForIdle()
     }
 }

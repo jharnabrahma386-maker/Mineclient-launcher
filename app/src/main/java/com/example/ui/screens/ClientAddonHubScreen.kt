@@ -6,8 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -168,148 +170,240 @@ fun ClientAddonHubScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Header + Sub-tabs (NO "Open Minecraft" button)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Extension, contentDescription = null, tint = EmeraldGlow)
-                Column {
-                    Text(
-                        text = "Tools → World Tools → Chunk Border & Selection",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CyanAccent,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Bedrock 1.26.66 Add-on & World Tools",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "3D 16×16 Chunks • 64×64 Region • X/Z/Y Axes • Raycast Selection",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val isPortraitCompact = maxWidth < 520.dp
+            if (isPortraitCompact) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Extension, contentDescription = null, tint = EmeraldGlow)
+                        Column {
+                            Text(
+                                text = "Tools → World Tools → Chunk Border & Selection",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Bedrock 1.26.66 Add-on & World Tools",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AddonHubSubTab.entries.forEach { tab ->
+                            FilterChip(
+                                selected = activeTab == tab,
+                                onClick = { activeTab = tab },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                modifier = Modifier.testTag("addon_subtab_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Filled.Extension, contentDescription = null, tint = EmeraldGlow)
+                        Column {
+                            Text(
+                                text = "Tools → World Tools → Chunk Border & Selection",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CyanAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Bedrock 1.26.66 Add-on & World Tools",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "3D 16×16 Chunks • 64×64 Region • X/Z/Y Axes • Raycast Selection",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AddonHubSubTab.entries.forEach { tab ->
+                            FilterChip(
+                                selected = activeTab == tab,
+                                onClick = { activeTab = tab },
+                                label = { Text(tab.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                modifier = Modifier.testTag("addon_subtab_${tab.name.lowercase()}")
+                            )
+                        }
+                    }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AddonHubSubTab.entries.forEach { tab ->
-                    FilterChip(
-                        selected = activeTab == tab,
-                        onClick = { activeTab = tab },
-                        label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("addon_subtab_${tab.name.lowercase()}")
+        }
+
+        val renderActivePane: @Composable () -> Unit = {
+            when (activeTab) {
+                AddonHubSubTab.ADDON -> {
+                    AddonInstallerPane(
+                        addonStatus = addonStatus,
+                        validation = addonValidation,
+                        isExporting = isAddonExporting,
+                        onInstallImport = onInstallImportAddon,
+                        onSaveManual = onSaveAddonManual,
+                        onOpenGuide = { showGuideDialog = true },
+                        onCheckStatus = onCheckAddonStatus,
+                        onConfirmInstalled = onConfirmAddonInstalled,
+                        onJumpToChunks = { activeTab = AddonHubSubTab.CHUNKS },
+                        onJumpToSelection = { activeTab = AddonHubSubTab.SELECTION },
+                        onJumpToAreas = { activeTab = AddonHubSubTab.AREAS },
+                        onOpenOverlayTab = onOpenOverlayTab
+                    )
+                }
+
+                AddonHubSubTab.CHUNKS -> {
+                    ChunkBorderSettingsPane(
+                        config = overlayConfig,
+                        onUpdate = onUpdateOverlayConfig
+                    )
+                }
+
+                AddonHubSubTab.SELECTION -> {
+                    BlockSelectionPane(
+                        selection = selection,
+                        onSelectPos1 = onSelectPos1,
+                        onSelectPos2 = onSelectPos2,
+                        onSelect3DArea = onSelect3DArea,
+                        onMarkArea = onMarkArea,
+                        onToggleLock = onToggleLock,
+                        onReselect = onReselect,
+                        onClear = onClearSelection,
+                        onUndo = onUndoSelection,
+                        onRedo = onRedoSelection,
+                        onShow = onShowSelection,
+                        onHide = onHideSelection,
+                        onOpenSave = {
+                            saveAreaName = ""
+                            showSaveAreaDialog = true
+                        },
+                        onOpenLoad = { showLoadAreaDialog = true },
+                        onCopyCoords = {
+                            val text = selection.formatCoordinatesSummary()
+                            clipboard.setText(AnnotatedString(text))
+                            onShowCopiedToast("Copied coordinates & measurements to clipboard.")
+                        },
+                        onReset = onResetSelection,
+                        onUpdateColor = onUpdateSelectionColor,
+                        onUpdateTransparency = onUpdateSelectionTransparency,
+                        onSetAnchorMode = onSetAnchorMode,
+                        onSetOrientation = onSetOrientation,
+                        onSetSingleChunkMode = onSetSingleChunkMode,
+                        onSetManualCoords = onSetManualCoords
+                    )
+                }
+
+                AddonHubSubTab.AREAS -> {
+                    BuildingAreasPane(
+                        selection = selection,
+                        addonNeedsResync = addonNeedsResync,
+                        isAddonExporting = isAddonExporting,
+                        onSetAnchorMode = onSetAnchorMode,
+                        onSetOrientation = onSetOrientation,
+                        onSetSingleChunkMode = onSetSingleChunkMode,
+                        onApplyPreset = onApplyPreset,
+                        onSavePresetArea = onSavePresetArea,
+                        onLoadArea = onLoadArea,
+                        onApplySavedAtMyPosition = onApplySavedAtMyPosition,
+                        onDeleteArea = onDeleteArea,
+                        onSyncAddonToMinecraft = onInstallImportAddon,
+                        onCopyArea = { area ->
+                            val m = area.measure()
+                            val txt = "${area.name} [${area.presetType.label}]: Pos1 ${area.pos1.formatted()} → Pos2 ${area.pos2.formatted()} (${m.widthX}×${m.lengthZ}×${m.heightY}, ${m.totalSelectedBlocks} blocks)"
+                            clipboard.setText(AnnotatedString(txt))
+                            onShowCopiedToast("Copied ${area.name} coordinates.")
+                        }
                     )
                 }
             }
         }
 
-        // Main Forced-Landscape Dual-Pane Body
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        // Main Responsive Dual-Pane (Landscape/Tablet) or Stacked (Compact Portrait) Body
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) {
-            // LEFT PANE: Interactive Mobile World / Chunk Preview (pan, pinch zoom, surrounding chunks, 1x1 block grid)
-            WorldChunkPreviewCard(
-                overlayConfig = overlayConfig,
-                selection = selection,
-                onStepPlayer = onStepPlayer,
-                onTapBlock = { bx, bz -> onSetPlayerPos(bx, selection.playerPos.y, bz) },
-                modifier = Modifier
-                    .weight(0.44f)
-                    .fillMaxHeight()
-            )
+            val isPortraitStack = maxWidth < 520.dp
+            if (isPortraitStack) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    WorldChunkPreviewCard(
+                        overlayConfig = overlayConfig,
+                        selection = selection,
+                        onStepPlayer = onStepPlayer,
+                        onTapBlock = { bx, bz -> onSetPlayerPos(bx, selection.playerPos.y, bz) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                    )
+                    renderActivePane()
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // LEFT PANE: Interactive Mobile World / Chunk Preview (pan, pinch zoom, surrounding chunks, 1x1 block grid)
+                    WorldChunkPreviewCard(
+                        overlayConfig = overlayConfig,
+                        selection = selection,
+                        onStepPlayer = onStepPlayer,
+                        onTapBlock = { bx, bz -> onSetPlayerPos(bx, selection.playerPos.y, bz) },
+                        modifier = Modifier
+                            .weight(0.44f)
+                            .fillMaxHeight()
+                    )
 
-            // RIGHT PANE: Active Sub-Tab Controls
-            Column(
-                modifier = Modifier
-                    .weight(0.56f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                when (activeTab) {
-                    AddonHubSubTab.ADDON -> {
-                        AddonInstallerPane(
-                            addonStatus = addonStatus,
-                            validation = addonValidation,
-                            isExporting = isAddonExporting,
-                            onInstallImport = onInstallImportAddon,
-                            onSaveManual = onSaveAddonManual,
-                            onOpenGuide = { showGuideDialog = true },
-                            onCheckStatus = onCheckAddonStatus,
-                            onConfirmInstalled = onConfirmAddonInstalled,
-                            onJumpToChunks = { activeTab = AddonHubSubTab.CHUNKS },
-                            onJumpToSelection = { activeTab = AddonHubSubTab.SELECTION },
-                            onJumpToAreas = { activeTab = AddonHubSubTab.AREAS },
-                            onOpenOverlayTab = onOpenOverlayTab
-                        )
-                    }
-
-                    AddonHubSubTab.CHUNKS -> {
-                        ChunkBorderSettingsPane(
-                            config = overlayConfig,
-                            onUpdate = onUpdateOverlayConfig
-                        )
-                    }
-
-                    AddonHubSubTab.SELECTION -> {
-                        BlockSelectionPane(
-                            selection = selection,
-                            onSelectPos1 = onSelectPos1,
-                            onSelectPos2 = onSelectPos2,
-                            onSelect3DArea = onSelect3DArea,
-                            onMarkArea = onMarkArea,
-                            onToggleLock = onToggleLock,
-                            onReselect = onReselect,
-                            onClear = onClearSelection,
-                            onUndo = onUndoSelection,
-                            onRedo = onRedoSelection,
-                            onShow = onShowSelection,
-                            onHide = onHideSelection,
-                            onOpenSave = {
-                                saveAreaName = ""
-                                showSaveAreaDialog = true
-                            },
-                            onOpenLoad = { showLoadAreaDialog = true },
-                            onCopyCoords = {
-                                val text = selection.formatCoordinatesSummary()
-                                clipboard.setText(AnnotatedString(text))
-                                onShowCopiedToast("Copied coordinates & measurements to clipboard.")
-                            },
-                            onReset = onResetSelection,
-                            onUpdateColor = onUpdateSelectionColor,
-                            onUpdateTransparency = onUpdateSelectionTransparency,
-                            onSetAnchorMode = onSetAnchorMode,
-                            onSetOrientation = onSetOrientation,
-                            onSetSingleChunkMode = onSetSingleChunkMode,
-                            onSetManualCoords = onSetManualCoords
-                        )
-                    }
-
-                    AddonHubSubTab.AREAS -> {
-                        BuildingAreasPane(
-                            selection = selection,
-                            addonNeedsResync = addonNeedsResync,
-                            isAddonExporting = isAddonExporting,
-                            onSetAnchorMode = onSetAnchorMode,
-                            onSetOrientation = onSetOrientation,
-                            onSetSingleChunkMode = onSetSingleChunkMode,
-                            onApplyPreset = onApplyPreset,
-                            onSavePresetArea = onSavePresetArea,
-                            onLoadArea = onLoadArea,
-                            onApplySavedAtMyPosition = onApplySavedAtMyPosition,
-                            onDeleteArea = onDeleteArea,
-                            onSyncAddonToMinecraft = onInstallImportAddon,
-                            onCopyArea = { area ->
-                                val m = area.measure()
-                                val txt = "${area.name} [${area.presetType.label}]: Pos1 ${area.pos1.formatted()} → Pos2 ${area.pos2.formatted()} (${m.widthX}×${m.lengthZ}×${m.heightY}, ${m.totalSelectedBlocks} blocks)"
-                                clipboard.setText(AnnotatedString(txt))
-                                onShowCopiedToast("Copied ${area.name} coordinates.")
-                            }
-                        )
+                    // RIGHT PANE: Active Sub-Tab Controls
+                    Column(
+                        modifier = Modifier
+                            .weight(0.56f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        renderActivePane()
                     }
                 }
             }
